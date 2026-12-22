@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, tick } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { fly, fade } from 'svelte/transition';
 	import { addToast } from '$lib/stores/notifications';
@@ -84,7 +84,17 @@
 	let selectedAtasanKey = $state('');
 	let selectedSubordinateKeys = $state<string[]>([]);
 	let newSubordinateToAdd = $state('');
-	let subordinateSearchQuery = $state('');
+
+	// State Searchable Dropdown untuk Atasan & Bawahan Langsung
+	let atasanDropdownOpen = $state(false);
+	let atasanSearchQuery = $state('');
+	let atasanDropdownEl = $state<HTMLElement | undefined>(undefined);
+	let atasanSearchInputEl = $state<HTMLInputElement | undefined>(undefined);
+
+	let subDropdownOpen = $state(false);
+	let subSearchQuery = $state('');
+	let subDropdownEl = $state<HTMLElement | undefined>(undefined);
+	let subSearchInputEl = $state<HTMLInputElement | undefined>(undefined);
 
 	interface TitleCostSalesOption {
 		key: string;
@@ -125,21 +135,14 @@
 		return person?.costSalesName || '';
 	}
 
-	function formatHierarchyOptionLabel(opt: TitleCostSalesOption): string {
-		if (opt.costSalesId) {
-			const ccLabel = opt.costSalesName ? `${opt.costSalesName} [${opt.costSalesId}]` : `[${opt.costSalesId}]`;
-			return `${opt.titleName} — ${ccLabel} (${opt.count} org)`;
-		}
-		if (opt.count > 0) {
-			return `${opt.titleName} [${opt.titleCode}] (${opt.count} org)`;
-		}
-		return `${opt.titleName} (Belum ada personel / Cost Sales)`;
-	}
-
 	function syncHierarchyWithTitle(tCode: string, ccId: string) {
 		const cleanTitle = (tCode || '').trim();
 		const cleanCc = (ccId || '').trim();
 		newSubordinateToAdd = '';
+		atasanDropdownOpen = false;
+		subDropdownOpen = false;
+		atasanSearchQuery = '';
+		subSearchQuery = '';
 
 		if (!cleanTitle || supervisorMappings.length === 0) {
 			selectedAtasanKey = '';
@@ -305,7 +308,6 @@
 		major = emp.jurusan || emp.major || '';
 
 		// Inisialisasi Atasan & Bawahan Langsung dari supervisorMappings berbasis (Jabatan, Cost Sales)
-		subordinateSearchQuery = '';
 		syncHierarchyWithTitle(titleCode, costSalesId);
 	}
 
@@ -415,8 +417,21 @@
 		})
 	);
 
+	let filteredAtasanOptions = $derived.by(() => {
+		const q = atasanSearchQuery.trim().toLowerCase();
+		if (!q) return availableAtasanOptions;
+		return availableAtasanOptions.filter(opt => {
+			const haystack = `${opt.titleName} ${opt.titleCode} ${opt.costSalesName} ${opt.costSalesId}`.toLowerCase();
+			return haystack.includes(q);
+		});
+	});
+
+	let selectedAtasanOption = $derived(
+		availableAtasanOptions.find(opt => opt.key === selectedAtasanKey) || null
+	);
+
 	let hasSelectedAtasanInOptions = $derived(
-		!selectedAtasanKey || availableAtasanOptions.some(opt => opt.key === selectedAtasanKey)
+		!selectedAtasanKey || selectedAtasanOption !== null
 	);
 
 	// Resolusi Data Bawahan Terpilih
@@ -442,19 +457,105 @@
 	);
 
 	// Available (title, costSales) pairs to add as subordinates
-	let availableSubordinatesToAdd = $derived.by(() => {
-		const q = subordinateSearchQuery.trim().toLowerCase();
-		return titleCostSalesOptions.filter(opt => {
+	let availableSubordinatesToAdd = $derived(
+		titleCostSalesOptions.filter(opt => {
 			if (currentEmployeeKey && opt.key === currentEmployeeKey) return false;
 			if (!costSalesId && titleCode && opt.titleCode === titleCode) return false;
 			if (selectedSubordinateKeys.includes(opt.key)) return false;
-			if (q) {
-				const haystack = `${opt.titleName} ${opt.titleCode} ${opt.costSalesName} ${opt.costSalesId}`.toLowerCase();
-				if (!haystack.includes(q)) return false;
-			}
 			return true;
+		})
+	);
+
+	let filteredAvailableSubordinates = $derived.by(() => {
+		const q = subSearchQuery.trim().toLowerCase();
+		if (!q) return availableSubordinatesToAdd;
+		return availableSubordinatesToAdd.filter(opt => {
+			const haystack = `${opt.titleName} ${opt.titleCode} ${opt.costSalesName} ${opt.costSalesId}`.toLowerCase();
+			return haystack.includes(q);
 		});
 	});
+
+	let selectedNewSubordinateOption = $derived(
+		availableSubordinatesToAdd.find(opt => opt.key === newSubordinateToAdd) || null
+	);
+
+	function closeHierarchyDropdowns() {
+		atasanDropdownOpen = false;
+		subDropdownOpen = false;
+	}
+
+	async function toggleAtasanDropdown() {
+		subDropdownOpen = false;
+		atasanDropdownOpen = !atasanDropdownOpen;
+		if (atasanDropdownOpen) {
+			atasanSearchQuery = '';
+			await tick();
+			atasanSearchInputEl?.focus();
+		}
+	}
+
+	function selectAtasanOption(key: string) {
+		selectedAtasanKey = key;
+		atasanDropdownOpen = false;
+		atasanSearchQuery = '';
+	}
+
+	function handleAtasanSearchKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			if (filteredAtasanOptions.length > 0) {
+				selectAtasanOption(filteredAtasanOptions[0].key);
+			}
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			atasanDropdownOpen = false;
+		}
+	}
+
+	async function toggleSubDropdown() {
+		atasanDropdownOpen = false;
+		subDropdownOpen = !subDropdownOpen;
+		if (subDropdownOpen) {
+			subSearchQuery = '';
+			await tick();
+			subSearchInputEl?.focus();
+		}
+	}
+
+	function selectSubOption(key: string) {
+		newSubordinateToAdd = key;
+		subDropdownOpen = false;
+		subSearchQuery = '';
+	}
+
+	function handleSubSearchKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			if (filteredAvailableSubordinates.length > 0) {
+				selectSubOption(filteredAvailableSubordinates[0].key);
+			}
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			subDropdownOpen = false;
+		}
+	}
+
+	function handleWindowClick(e: MouseEvent) {
+		const target = e.target as Node | null;
+		if (atasanDropdownOpen && atasanDropdownEl && target && !atasanDropdownEl.contains(target)) {
+			atasanDropdownOpen = false;
+		}
+		if (subDropdownOpen && subDropdownEl && target && !subDropdownEl.contains(target)) {
+			subDropdownOpen = false;
+		}
+	}
+
+	function handleWindowKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' && (atasanDropdownOpen || subDropdownOpen)) {
+			e.stopPropagation();
+			closeHierarchyDropdowns();
+		}
+	}
 
 	function addSubordinateTitle() {
 		if (!newSubordinateToAdd) return;
@@ -462,6 +563,8 @@
 			selectedSubordinateKeys = [...selectedSubordinateKeys, newSubordinateToAdd];
 		}
 		newSubordinateToAdd = '';
+		subDropdownOpen = false;
+		subSearchQuery = '';
 	}
 
 	function removeSubordinateTitle(keyToRemove: string) {
@@ -470,12 +573,15 @@
 
 	function closeModal() {
 		if (isSubmitting) return;
+		closeHierarchyDropdowns();
 		isOpen = false;
 	}
 </script>
 
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
+
 {#if isOpen}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-hidden">
 		<!-- Backdrop -->
 		<button
 			type="button"
@@ -487,29 +593,29 @@
 
 		<!-- Modal Container -->
 		<div
-			class="relative w-full max-w-4xl bg-surface-container-lowest border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] z-10"
+			class="relative w-full max-w-[96vw] sm:max-w-2xl lg:max-w-4xl max-h-[92dvh] bg-surface-container-lowest border border-slate-200 dark:border-slate-800 rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col z-10"
 			transition:fly={{ y: 20, duration: 200 }}
 		>
 			<!-- Header -->
-			<div class="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-surface-container-lowest">
-				<div class="flex items-center gap-3">
-					<div class="w-11 h-11 rounded-2xl bg-primary/10 text-primary flex items-center justify-center font-black text-base border border-primary/20 shrink-0">
+			<div class="shrink-0 px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-surface-container-lowest">
+				<div class="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+					<div class="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-primary/10 text-primary flex items-center justify-center font-black text-sm sm:text-base border border-primary/20 shrink-0">
 						{name ? name.charAt(0).toUpperCase() : 'E'}
 					</div>
-					<div>
-						<div class="flex items-center gap-2">
-							<h2 class="text-base sm:text-lg font-black text-on-surface">Edit Data Karyawan</h2>
-							<span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-on-surface-variant border border-slate-200 dark:border-slate-700">
+					<div class="min-w-0 flex-1">
+						<div class="flex items-center flex-wrap gap-1.5 sm:gap-2">
+							<h2 class="text-sm sm:text-lg font-black text-on-surface leading-tight">Edit Data Karyawan</h2>
+							<span class="px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-on-surface-variant border border-slate-200 dark:border-slate-700 shrink-0">
 								{payrollId || 'EMP'}
 							</span>
 						</div>
-						<p class="text-xs text-on-surface-variant mt-0.5 font-medium">{name || 'Nama Karyawan'}</p>
+						<p class="text-xs text-on-surface-variant mt-0.5 font-medium truncate">{name || 'Nama Karyawan'}</p>
 					</div>
 				</div>
 				<button
 					type="button"
 					onclick={closeModal}
-					class="w-9 h-9 rounded-xl flex items-center justify-center text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors cursor-pointer"
+					class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors cursor-pointer shrink-0"
 					title="Tutup"
 				>
 					<span class="material-symbols-outlined text-lg">close</span>
@@ -517,27 +623,27 @@
 			</div>
 
 			<!-- Tabs Switcher (4 Tabs) -->
-			<div class="px-6 pt-3 pb-2 border-b border-slate-200/80 dark:border-slate-800/80 bg-surface-container-low flex gap-2 overflow-x-auto">
+			<div class="shrink-0 px-4 sm:px-6 pt-2.5 pb-2 border-b border-slate-200/80 dark:border-slate-800/80 bg-surface-container-low flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
 				<button
 					type="button"
-					onclick={() => activeTab = 'kepegawaian'}
-					class="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap {activeTab === 'kepegawaian' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
+					onclick={() => { activeTab = 'kepegawaian'; closeHierarchyDropdowns(); }}
+					class="px-2.5 py-1.5 sm:px-3.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 {activeTab === 'kepegawaian' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
 				>
 					<span class="material-symbols-outlined text-sm">badge</span>
 					<span>Kepegawaian & Jabatan</span>
 				</button>
 				<button
 					type="button"
-					onclick={() => activeTab = 'pribadi'}
-					class="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap {activeTab === 'pribadi' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
+					onclick={() => { activeTab = 'pribadi'; closeHierarchyDropdowns(); }}
+					class="px-2.5 py-1.5 sm:px-3.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 {activeTab === 'pribadi' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
 				>
 					<span class="material-symbols-outlined text-sm">person</span>
 					<span>Pribadi & Kontak</span>
 				</button>
 				<button
 					type="button"
-					onclick={() => activeTab = 'legalitas'}
-					class="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap {activeTab === 'legalitas' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
+					onclick={() => { activeTab = 'legalitas'; closeHierarchyDropdowns(); }}
+					class="px-2.5 py-1.5 sm:px-3.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 {activeTab === 'legalitas' ? 'bg-primary text-on-primary shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
 				>
 					<span class="material-symbols-outlined text-sm">description</span>
 					<span>Legalitas & Alamat</span>
@@ -545,10 +651,10 @@
 				<button
 					type="button"
 					onclick={() => activeTab = 'hirarki'}
-					class="px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap {activeTab === 'hirarki' ? 'bg-indigo-600 text-white shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
+					class="px-2.5 py-1.5 sm:px-3.5 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 {activeTab === 'hirarki' ? 'bg-indigo-600 text-white shadow-xs' : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'}"
 				>
 					<span class="material-symbols-outlined text-sm">account_tree</span>
-					<span>Struktur & Hirarki Organisasi</span>
+					<span>Struktur & Hirarki</span>
 					{#if selectedAtasanKey || selectedSubordinateKeys.length > 0}
 						<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
 					{/if}
@@ -557,15 +663,15 @@
 
 			<!-- In-Modal Alert Banner -->
 			{#if errorMessage}
-				<div class="mx-6 mt-4 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2.5 animate-in fade-in duration-150">
+				<div class="shrink-0 mx-4 sm:mx-6 mt-3 sm:mt-4 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2.5 animate-in fade-in duration-150">
 					<span class="material-symbols-outlined text-lg shrink-0">error</span>
-					<span class="flex-1">{errorMessage}</span>
+					<span class="flex-1 min-w-0 break-words">{errorMessage}</span>
 				</div>
 			{/if}
 			{#if successMessage}
-				<div class="mx-6 mt-4 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-2.5 animate-in fade-in duration-150">
+				<div class="shrink-0 mx-4 sm:mx-6 mt-3 sm:mt-4 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-2.5 animate-in fade-in duration-150">
 					<span class="material-symbols-outlined text-lg shrink-0">check_circle</span>
-					<span class="flex-1">{successMessage}</span>
+					<span class="flex-1 min-w-0 break-words">{successMessage}</span>
 				</div>
 			{/if}
 
@@ -620,7 +726,7 @@
 						}
 					};
 				}}
-				class="p-6 overflow-y-auto flex-1 space-y-6"
+				class="p-4 sm:p-6 pb-8 overflow-y-auto overflow-x-hidden flex-1 space-y-5 sm:space-y-6 min-w-0"
 			>
 				<input type="hidden" name="id" value={rawId} />
 				<input type="hidden" name="title_atasan" value={parsedAtasan.titleCode} />
@@ -628,9 +734,9 @@
 				<input type="hidden" name="subordinate_titles" value={JSON.stringify(selectedSubordinateKeys.map(parseHierarchyKey))} />
 
 				<!-- TAB 1: KEPEGAWAIAN -->
-				<div class="space-y-4 animate-in fade-in duration-150" class:hidden={activeTab !== 'kepegawaian'}>
-					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-							<div class="space-y-1.5">
+				<div class="space-y-4 animate-in fade-in duration-150 min-w-0" class:hidden={activeTab !== 'kepegawaian'}>
+					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-payroll-id" class="text-xs font-bold text-on-surface">Payroll ID / NIK Perusahaan</label>
 								<input
 									id="emp-payroll-id"
@@ -638,12 +744,12 @@
 									name="payrollId"
 									value={payrollId}
 									readonly
-									class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-500 cursor-not-allowed"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-500 cursor-not-allowed"
 								/>
 								<p class="text-[10px] text-slate-400">NIK utama tidak dapat diubah sembarangan untuk integritas payroll.</p>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-name" class="text-xs font-bold text-on-surface">Nama Lengkap Karyawan *</label>
 								<input
 									id="emp-name"
@@ -651,18 +757,18 @@
 									name="nama_karyawan"
 									bind:value={name}
 									placeholder="Contoh: Budi Santoso"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-title" class="text-xs font-bold text-on-surface">Jabatan / Posisi *</label>
 								<select
 									id="emp-title"
 									name="title"
 									bind:value={titleCode}
 									onchange={() => syncHierarchyWithTitle(titleCode, costSalesId)}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="">-- Pilih Jabatan --</option>
 									{#each titles as t}
@@ -675,14 +781,14 @@
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-cost-sales" class="text-xs font-bold text-on-surface">Cost Sales / Unit Proyek</label>
 								<select
 									id="emp-cost-sales"
 									name="cost_sales_id"
 									bind:value={costSalesId}
 									onchange={() => syncHierarchyWithTitle(titleCode, costSalesId)}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="">-- Pilih Cost Sales --</option>
 									{#if costSalesId && !costSales.some(cs => cs.code === costSalesId)}
@@ -698,13 +804,13 @@
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-div" class="text-xs font-bold text-on-surface">Direktorat / Divisi *</label>
 								<select
 									id="emp-div"
 									name="div_id"
 									bind:value={divCode}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="">-- Pilih Divisi --</option>
 									{#each divisions as d}
@@ -713,13 +819,13 @@
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-dept" class="text-xs font-bold text-on-surface">Departemen</label>
 								<select
 									id="emp-dept"
 									name="dept_id"
 									bind:value={deptCode}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="">-- Pilih Departemen --</option>
 									{#each filteredDepartments as d}
@@ -728,13 +834,13 @@
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-status-karyawan" class="text-xs font-bold text-on-surface">Status Kepegawaian</label>
 								<select
 									id="emp-status-karyawan"
 									name="status"
 									bind:value={statusKaryawan}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="PERMANENT">Karyawan Tetap (PERMANENT / PKWTT)</option>
 									<option value="CONTRACT">Karyawan Kontrak (CONTRACT / PKWT)</option>
@@ -746,37 +852,37 @@
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-aktif" class="text-xs font-bold text-on-surface">Status Aktif Bekerja</label>
 								<select
 									id="emp-aktif"
 									name="aktif"
 									bind:value={isActive}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="Y">🟢 Aktif Bekerja (Y)</option>
 									<option value="N">🔴 Non-Aktif / Resigned (N)</option>
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-tgl-masuk" class="text-xs font-bold text-on-surface">Tanggal Bergabung (Join Date)</label>
 								<input
 									id="emp-tgl-masuk"
 									type="date"
 									name="tgl_masuk"
 									bind:value={joinDate}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5 sm:col-span-2">
+							<div class="space-y-1.5 sm:col-span-2 min-w-0">
 								<label for="emp-lokasi" class="text-xs font-bold text-on-surface">Lokasi Penempatan Kerja</label>
 								<select
 									id="emp-lokasi"
 									name="lokasi"
 									bind:value={workLocation}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="">-- Pilih Lokasi Kerja --</option>
 									{#each locations as loc}
@@ -788,9 +894,9 @@
 					</div>
 
 				<!-- TAB 2: PRIBADI & KONTAK -->
-				<div class="space-y-4 animate-in fade-in duration-150" class:hidden={activeTab !== 'pribadi'}>
-					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-							<div class="space-y-1.5">
+				<div class="space-y-4 animate-in fade-in duration-150 min-w-0" class:hidden={activeTab !== 'pribadi'}>
+					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-email" class="text-xs font-bold text-on-surface">Email Perusahaan / Pribadi</label>
 								<input
 									id="emp-email"
@@ -798,11 +904,11 @@
 									name="email"
 									bind:value={email}
 									placeholder="nama@bcs-logistics.co.id"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-phone" class="text-xs font-bold text-on-surface">Nomor Telepon / WhatsApp</label>
 								<input
 									id="emp-phone"
@@ -810,11 +916,11 @@
 									name="telp1"
 									bind:value={phone}
 									placeholder="Contoh: 08123456789"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-birth-place" class="text-xs font-bold text-on-surface">Tempat Lahir</label>
 								<input
 									id="emp-birth-place"
@@ -822,41 +928,41 @@
 									name="tempat_lahir"
 									bind:value={birthPlace}
 									placeholder="Contoh: Cilegon / Serang / Jakarta"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-birth-date" class="text-xs font-bold text-on-surface">Tanggal Lahir</label>
 								<input
 									id="emp-birth-date"
 									type="date"
 									name="tgl_lahir"
 									bind:value={birthDate}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-gender" class="text-xs font-bold text-on-surface">Jenis Kelamin</label>
 								<select
 									id="emp-gender"
 									name="jenis_kelamin"
 									bind:value={gender}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="MALE">Laki-laki (MALE)</option>
 									<option value="FEMALE">Perempuan (FEMALE)</option>
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-religion" class="text-xs font-bold text-on-surface">Agama</label>
 								<select
 									id="emp-religion"
 									name="agama"
 									bind:value={religion}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="ISLAM">Islam</option>
 									<option value="KRISTEN">Kristen Protestan</option>
@@ -867,13 +973,13 @@
 								</select>
 							</div>
 
-							<div class="space-y-1.5 sm:col-span-2">
+							<div class="space-y-1.5 sm:col-span-2 min-w-0">
 								<label for="emp-marital" class="text-xs font-bold text-on-surface">Status Pernikahan / PTKP</label>
 								<select
 									id="emp-marital"
 									name="marital_status"
 									bind:value={maritalStatus}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="TK-0">TK/0 - Tidak Kawin (Tanpa Tanggungan)</option>
 									<option value="TK-1">TK/1 - Tidak Kawin (1 Tanggungan)</option>
@@ -889,9 +995,9 @@
 					</div>
 
 				<!-- TAB 3: LEGALITAS & ALAMAT -->
-				<div class="space-y-4 animate-in fade-in duration-150" class:hidden={activeTab !== 'legalitas'}>
-					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-							<div class="space-y-1.5">
+				<div class="space-y-4 animate-in fade-in duration-150 min-w-0" class:hidden={activeTab !== 'legalitas'}>
+					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-no-ktp" class="text-xs font-bold text-on-surface">Nomor Induk Kependudukan (NIK KTP)</label>
 								<input
 									id="emp-no-ktp"
@@ -900,11 +1006,11 @@
 									bind:value={noKtp}
 									placeholder="16 Digit Nomor KTP"
 									maxlength="20"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-mono font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-mono font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-no-npwp" class="text-xs font-bold text-on-surface">Nomor Pokok Wajib Pajak (NPWP)</label>
 								<input
 									id="emp-no-npwp"
@@ -912,17 +1018,17 @@
 									name="no_npwp"
 									bind:value={noNpwp}
 									placeholder="Nomor NPWP"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-mono font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-mono font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-education" class="text-xs font-bold text-on-surface">Pendidikan Terakhir</label>
 								<select
 									id="emp-education"
 									name="pendidikan_terakhir"
 									bind:value={education}
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+									class="w-full min-w-0 max-w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="SMA">SMA / SMK / Sederajat</option>
 									<option value="D3">Diploma 3 (D3)</option>
@@ -933,7 +1039,7 @@
 								</select>
 							</div>
 
-							<div class="space-y-1.5">
+							<div class="space-y-1.5 min-w-0">
 								<label for="emp-major" class="text-xs font-bold text-on-surface">Jurusan / Program Studi</label>
 								<input
 									id="emp-major"
@@ -941,11 +1047,11 @@
 									name="jurusan"
 									bind:value={major}
 									placeholder="Contoh: Teknik Informatika / Manajemen Logistik"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 
-							<div class="space-y-1.5 sm:col-span-2">
+							<div class="space-y-1.5 sm:col-span-2 min-w-0">
 								<label for="emp-address-ktp" class="text-xs font-bold text-on-surface">Alamat Lengkap Sesuai KTP</label>
 								<textarea
 									id="emp-address-ktp"
@@ -953,11 +1059,11 @@
 									bind:value={addressKtp}
 									rows="2"
 									placeholder="Jalan, RT/RW, Kelurahan, Kecamatan"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
 								></textarea>
 							</div>
 
-							<div class="space-y-1.5 sm:col-span-2">
+							<div class="space-y-1.5 sm:col-span-2 min-w-0">
 								<label for="emp-city-ktp" class="text-xs font-bold text-on-surface">Kota / Kabupaten KTP</label>
 								<input
 									id="emp-city-ktp"
@@ -965,97 +1071,330 @@
 									name="kota_ktp"
 									bind:value={cityKtp}
 									placeholder="Contoh: Cilegon"
-									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+									class="w-full min-w-0 px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-medium text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
 								/>
 							</div>
 						</div>
 					</div>
 
 				<!-- TAB 4: STRUKTUR & HIRARKI ORGANISASI (DIAGRAM POHON 3-LEVEL) -->
-				<div class="space-y-6 animate-in fade-in duration-150" class:hidden={activeTab !== 'hirarki'}>
+				<div class="space-y-5 sm:space-y-6 animate-in fade-in duration-150 min-w-0" class:hidden={activeTab !== 'hirarki'}>
 					<!-- Konfigurasi Atasan & Bawahan Form Box -->
-						<div class="p-5 rounded-2xl bg-surface border border-slate-200 dark:border-slate-800 space-y-4">
-							<div class="flex items-center justify-between">
-								<div class="flex items-center gap-2">
-									<span class="material-symbols-outlined text-primary text-xl">tune</span>
+						<div class="p-3.5 sm:p-5 rounded-2xl bg-surface border border-slate-200 dark:border-slate-800 space-y-4 min-w-0">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="flex items-center gap-2 min-w-0">
+									<span class="material-symbols-outlined text-primary text-xl shrink-0">tune</span>
 									<h3 class="text-xs font-black uppercase tracking-wider text-on-surface">Pengaturan Relasi Hirarki</h3>
 								</div>
 								<span class="text-[11px] text-on-surface-variant font-mono">Tersimpan ke master.m_atasan</span>
 							</div>
 
-							<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-								<!-- Pilih Atasan Langsung -->
-								<div class="space-y-1.5">
+							<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+								<!-- Pilih Atasan Langsung (Searchable Dropdown) -->
+								<div class="space-y-1.5 min-w-0">
 									<label for="select-atasan-title" class="text-xs font-bold text-on-surface flex items-center gap-1.5">
-										<span class="material-symbols-outlined text-sm text-blue-500">supervisor_account</span>
+										<span class="material-symbols-outlined text-sm text-blue-500 shrink-0">supervisor_account</span>
 										<span>Pilih Jabatan Atasan Langsung</span>
 									</label>
-									<select
-										id="select-atasan-title"
-										bind:value={selectedAtasanKey}
-										class="w-full px-3.5 py-2.5 rounded-xl bg-surface-container border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
-									>
-										<option value="">-- Belum Ada Atasan (Level Tertinggi) --</option>
-										{#if selectedAtasanKey && !hasSelectedAtasanInOptions}
-											<option value={selectedAtasanKey}>
-												{atasanTitleObj?.name || parsedAtasan.titleCode} — {parsedAtasan.costSalesId ? `${atasanCostSalesName || parsedAtasan.costSalesId} [${parsedAtasan.costSalesId}]` : 'Semua Cost Sales (Legacy)'}
-											</option>
+									<div class="relative w-full min-w-0 {atasanDropdownOpen ? 'z-40' : 'z-10'}" bind:this={atasanDropdownEl}>
+										<div class="flex items-center w-full min-w-0 rounded-xl bg-surface-container border transition-all {atasanDropdownOpen ? 'border-primary ring-2 ring-primary/30' : 'border-slate-300 dark:border-slate-700'}">
+											<button
+												id="select-atasan-title"
+												type="button"
+												aria-haspopup="listbox"
+												aria-expanded={atasanDropdownOpen}
+												onclick={toggleAtasanDropdown}
+												class="flex-1 min-w-0 px-3 py-2.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer focus:outline-none"
+											>
+												<div class="min-w-0 flex-1 flex items-center gap-1.5 flex-wrap">
+													{#if selectedAtasanKey}
+														{#if selectedAtasanOption}
+															<span class="font-bold text-on-surface truncate max-w-full">
+																{selectedAtasanOption.titleName}
+															</span>
+															{#if selectedAtasanOption.costSalesId}
+																<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 truncate max-w-full">
+																	{selectedAtasanOption.costSalesId}{selectedAtasanOption.costSalesName ? ` · ${selectedAtasanOption.costSalesName}` : ''}
+																</span>
+															{/if}
+															<span class="text-[10px] font-semibold text-on-surface-variant shrink-0">
+																({selectedAtasanOption.count} org)
+															</span>
+														{:else}
+															<span class="font-bold text-on-surface truncate max-w-full">
+																{atasanTitleObj?.name || parsedAtasan.titleCode}
+															</span>
+															<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 truncate max-w-full">
+																{parsedAtasan.costSalesId ? `${parsedAtasan.costSalesId}${atasanCostSalesName ? ` · ${atasanCostSalesName}` : ''}` : 'Semua Cost Sales (Legacy)'}
+															</span>
+														{/if}
+													{:else}
+														<span class="text-on-surface-variant font-medium truncate">
+															Belum Ada Atasan (Level Tertinggi)
+														</span>
+													{/if}
+												</div>
+												<span class="material-symbols-outlined text-[18px] text-on-surface-variant shrink-0 transition-transform {atasanDropdownOpen ? 'rotate-180' : ''}">
+													expand_more
+												</span>
+											</button>
+											{#if selectedAtasanKey}
+												<button
+													type="button"
+													onclick={(e) => { e.stopPropagation(); selectAtasanOption(''); }}
+													aria-label="Hapus pilihan atasan"
+													title="Lepas atasan"
+													class="pr-2.5 pl-1 py-2 text-on-surface-variant hover:text-rose-500 transition-colors cursor-pointer shrink-0 flex items-center"
+												>
+													<span class="material-symbols-outlined text-[16px]">close</span>
+												</button>
+											{/if}
+										</div>
+
+										{#if atasanDropdownOpen}
+											<div
+												role="listbox"
+												aria-label="Daftar Jabatan Atasan Langsung"
+												class="absolute left-0 right-0 top-full mt-1.5 z-50 w-full rounded-2xl bg-surface-container-highest dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden flex flex-col"
+											>
+												<div class="p-2 border-b border-slate-200/70 dark:border-slate-800 bg-surface-container-low dark:bg-slate-800/80">
+													<div class="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-surface dark:bg-slate-900 focus-within:ring-2 focus-within:ring-primary/30 transition-all">
+														<span class="material-symbols-outlined text-[16px] text-on-surface-variant shrink-0">search</span>
+														<input
+															type="text"
+															bind:this={atasanSearchInputEl}
+															bind:value={atasanSearchQuery}
+															onkeydown={handleAtasanSearchKeydown}
+															placeholder="Cari jabatan, kode, atau Cost Sales..."
+															class="w-full min-w-0 bg-transparent border-0 outline-none text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:ring-0"
+														/>
+														{#if atasanSearchQuery}
+															<button
+																type="button"
+																onclick={(e) => { e.stopPropagation(); atasanSearchQuery = ''; atasanSearchInputEl?.focus(); }}
+																aria-label="Bersihkan pencarian atasan"
+																class="text-on-surface-variant hover:text-on-surface cursor-pointer shrink-0 flex items-center"
+															>
+																<span class="material-symbols-outlined text-[15px]">close</span>
+															</button>
+														{/if}
+													</div>
+													<div class="mt-1 px-1 flex items-center justify-between text-[10px] text-on-surface-variant">
+														<span>{filteredAtasanOptions.length} opsi tersedia</span>
+														<span class="hidden sm:inline opacity-75">Enter untuk pilih</span>
+													</div>
+												</div>
+
+												<div class="max-h-60 overflow-y-auto p-1.5 space-y-1">
+													{#if !atasanSearchQuery.trim()}
+														<button
+															type="button"
+															role="option"
+															aria-selected={!selectedAtasanKey}
+															onclick={() => selectAtasanOption('')}
+															class="w-full text-left px-2.5 py-2 rounded-xl transition-colors cursor-pointer flex items-center gap-2 text-xs {!selectedAtasanKey ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface-variant hover:bg-surface-container dark:hover:bg-slate-800'}"
+														>
+															<span class="material-symbols-outlined text-[15px] shrink-0">domain</span>
+															<span class="truncate">Belum Ada Atasan (Level Tertinggi)</span>
+														</button>
+													{/if}
+
+													{#if selectedAtasanKey && !hasSelectedAtasanInOptions && !atasanSearchQuery.trim()}
+														<button
+															type="button"
+															role="option"
+															aria-selected={true}
+															onclick={() => selectAtasanOption(selectedAtasanKey)}
+															class="w-full text-left px-2.5 py-2 rounded-xl transition-colors cursor-pointer flex flex-col gap-1 bg-blue-500/15 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500/30"
+														>
+															<span class="text-xs font-bold truncate">{atasanTitleObj?.name || parsedAtasan.titleCode}</span>
+															<div class="flex items-center flex-wrap gap-1.5 text-[10px]">
+																<span class="font-mono opacity-80">{parsedAtasan.titleCode}</span>
+																<span class="px-1.5 py-0.5 rounded font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+																	{parsedAtasan.costSalesId ? `${parsedAtasan.costSalesId}${atasanCostSalesName ? ` · ${atasanCostSalesName}` : ''}` : 'Semua Cost Sales (Legacy)'}
+																</span>
+															</div>
+														</button>
+													{/if}
+
+													{#if filteredAtasanOptions.length === 0}
+														<div class="px-3 py-5 text-center text-xs text-on-surface-variant">
+															<span class="material-symbols-outlined text-lg block mb-1 opacity-50">search_off</span>
+															<span>Tidak ada jabatan / Cost Sales yang cocok</span>
+														</div>
+													{:else}
+														{#each filteredAtasanOptions as opt (opt.key)}
+															{@const isSelected = selectedAtasanKey === opt.key}
+															<button
+																type="button"
+																role="option"
+																aria-selected={isSelected}
+																onclick={() => selectAtasanOption(opt.key)}
+																class="w-full text-left px-2.5 py-2 rounded-xl transition-colors cursor-pointer flex flex-col gap-1 {isSelected ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500/30' : 'hover:bg-surface-container dark:hover:bg-slate-800 text-on-surface'}"
+															>
+																<div class="flex items-center justify-between gap-2 min-w-0">
+																	<span class="text-xs font-bold truncate">{opt.titleName}</span>
+																	<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 {opt.count > 0 ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300' : 'bg-slate-200/70 dark:bg-slate-800 text-on-surface-variant'}">
+																		{opt.count} org
+																	</span>
+																</div>
+																<div class="flex items-center flex-wrap gap-1.5 text-[10px] min-w-0">
+																	<span class="font-mono text-on-surface-variant">{opt.titleCode}</span>
+																	{#if opt.costSalesId}
+																		<span class="px-1.5 py-0.5 rounded font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 truncate max-w-full">
+																			{opt.costSalesId}{opt.costSalesName ? ` · ${opt.costSalesName}` : ''}
+																		</span>
+																	{:else}
+																		<span class="px-1.5 py-0.5 rounded font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+																			Belum ada Cost Sales
+																		</span>
+																	{/if}
+																</div>
+															</button>
+														{/each}
+													{/if}
+												</div>
+											</div>
 										{/if}
-										{#each availableAtasanOptions as opt (opt.key)}
-											<option value={opt.key}>{formatHierarchyOptionLabel(opt)}</option>
-										{/each}
-									</select>
+									</div>
 									<p class="text-[10px] text-slate-400 leading-tight">
 										Atasan ini menjadi approver resmi untuk asesmen kinerja Kirkpatrick L3/L4, cuti, dan persetujuan kerja.
 									</p>
 								</div>
 
-								<!-- Tambah Jabatan Bawahan -->
-								<div class="space-y-1.5">
+								<!-- Tambah Jabatan Bawahan (Searchable Dropdown) -->
+								<div class="space-y-1.5 min-w-0">
 									<label for="select-sub-to-add" class="text-xs font-bold text-on-surface flex items-center gap-1.5">
-										<span class="material-symbols-outlined text-sm text-emerald-500">group_add</span>
+										<span class="material-symbols-outlined text-sm text-emerald-500 shrink-0">group_add</span>
 										<span>Tambah Jabatan Bawahan Langsung</span>
 									</label>
-									<!-- Quick Search Filter -->
-									<div class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-container-low focus-within:ring-2 focus-within:ring-primary/30 transition-all">
-										<span class="material-symbols-outlined text-sm text-on-surface-variant">search</span>
-										<input
-											type="text"
-											bind:value={subordinateSearchQuery}
-											placeholder="Cari jabatan / Cost Sales (mis. FORKLIFT, LOTTE, CC107)..."
-											class="w-full bg-transparent border-0 outline-none text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:ring-0"
-										/>
-										{#if subordinateSearchQuery}
-											<button
-												type="button"
-												onclick={() => subordinateSearchQuery = ''}
-												class="text-on-surface-variant hover:text-on-surface cursor-pointer"
-												title="Bersihkan pencarian"
-											>
-												<span class="material-symbols-outlined text-sm">close</span>
-											</button>
-										{/if}
-									</div>
-									<div class="flex gap-2">
-										<select
-											id="select-sub-to-add"
-											bind:value={newSubordinateToAdd}
-											class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-surface-container border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
-										>
-											<option value="">
-												{subordinateSearchQuery
-													? `-- Pilih Bawahan (${availableSubordinatesToAdd.length} cocok) --`
-													: '-- Pilih Jabatan & Cost Sales Bawahan --'}
-											</option>
-											{#each availableSubordinatesToAdd as opt (opt.key)}
-												<option value={opt.key}>{formatHierarchyOptionLabel(opt)}</option>
-											{/each}
-										</select>
+									<div class="flex flex-col sm:flex-row gap-2 min-w-0">
+										<div class="relative flex-1 min-w-0 {subDropdownOpen ? 'z-40' : 'z-10'}" bind:this={subDropdownEl}>
+											<div class="flex items-center w-full min-w-0 rounded-xl bg-surface-container border transition-all {subDropdownOpen ? 'border-emerald-500 ring-2 ring-emerald-500/30' : 'border-slate-300 dark:border-slate-700'}">
+												<button
+													id="select-sub-to-add"
+													type="button"
+													aria-haspopup="listbox"
+													aria-expanded={subDropdownOpen}
+													onclick={toggleSubDropdown}
+													class="flex-1 min-w-0 px-3 py-2.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer focus:outline-none"
+												>
+													<div class="min-w-0 flex-1 flex items-center gap-1.5 flex-wrap">
+														{#if selectedNewSubordinateOption}
+															<span class="font-bold text-on-surface truncate max-w-full">
+																{selectedNewSubordinateOption.titleName}
+															</span>
+															{#if selectedNewSubordinateOption.costSalesId}
+																<span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 truncate max-w-full">
+																	{selectedNewSubordinateOption.costSalesId}{selectedNewSubordinateOption.costSalesName ? ` · ${selectedNewSubordinateOption.costSalesName}` : ''}
+																</span>
+															{/if}
+															<span class="text-[10px] font-semibold text-on-surface-variant shrink-0">
+																({selectedNewSubordinateOption.count} org)
+															</span>
+														{:else}
+															<span class="text-on-surface-variant font-medium truncate">
+																Pilih & cari Jabatan / Cost Sales...
+															</span>
+														{/if}
+													</div>
+													<span class="material-symbols-outlined text-[18px] text-on-surface-variant shrink-0 transition-transform {subDropdownOpen ? 'rotate-180' : ''}">
+														expand_more
+													</span>
+												</button>
+												{#if newSubordinateToAdd}
+													<button
+														type="button"
+														onclick={(e) => { e.stopPropagation(); newSubordinateToAdd = ''; }}
+														aria-label="Hapus pilihan bawahan"
+														title="Hapus pilihan"
+														class="pr-2.5 pl-1 py-2 text-on-surface-variant hover:text-rose-500 transition-colors cursor-pointer shrink-0 flex items-center"
+													>
+														<span class="material-symbols-outlined text-[16px]">close</span>
+													</button>
+												{/if}
+											</div>
+
+											{#if subDropdownOpen}
+												<div
+													role="listbox"
+													aria-label="Daftar Jabatan dan Cost Sales Bawahan"
+													class="absolute left-0 right-0 top-full mt-1.5 z-50 w-full rounded-2xl bg-surface-container-highest dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden flex flex-col"
+												>
+													<div class="p-2 border-b border-slate-200/70 dark:border-slate-800 bg-surface-container-low dark:bg-slate-800/80">
+														<div class="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-surface dark:bg-slate-900 focus-within:ring-2 focus-within:ring-emerald-500/30 transition-all">
+															<span class="material-symbols-outlined text-[16px] text-on-surface-variant shrink-0">search</span>
+															<input
+																type="text"
+																bind:this={subSearchInputEl}
+																bind:value={subSearchQuery}
+																onkeydown={handleSubSearchKeydown}
+																placeholder="Cari jabatan / Cost Sales (mis. FORKLIFT, LOTTE)..."
+																class="w-full min-w-0 bg-transparent border-0 outline-none text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:ring-0"
+															/>
+															{#if subSearchQuery}
+																<button
+																	type="button"
+																	onclick={(e) => { e.stopPropagation(); subSearchQuery = ''; subSearchInputEl?.focus(); }}
+																	aria-label="Bersihkan pencarian bawahan"
+																	class="text-on-surface-variant hover:text-on-surface cursor-pointer shrink-0 flex items-center"
+																>
+																	<span class="material-symbols-outlined text-[15px]">close</span>
+																</button>
+															{/if}
+														</div>
+														<div class="mt-1 px-1 flex items-center justify-between text-[10px] text-on-surface-variant">
+															<span>{filteredAvailableSubordinates.length} opsi tersedia</span>
+															<span class="hidden sm:inline opacity-75">Enter untuk pilih</span>
+														</div>
+													</div>
+
+													<div class="max-h-60 overflow-y-auto p-1.5 space-y-1">
+														{#if filteredAvailableSubordinates.length === 0}
+															<div class="px-3 py-5 text-center text-xs text-on-surface-variant">
+																<span class="material-symbols-outlined text-lg block mb-1 opacity-50">search_off</span>
+																<span>Tidak ada jabatan / Cost Sales yang cocok</span>
+															</div>
+														{:else}
+															{#each filteredAvailableSubordinates as opt (opt.key)}
+																{@const isSelected = newSubordinateToAdd === opt.key}
+																<button
+																	type="button"
+																	role="option"
+																	aria-selected={isSelected}
+																	onclick={() => selectSubOption(opt.key)}
+																	class="w-full text-left px-2.5 py-2 rounded-xl transition-colors cursor-pointer flex flex-col gap-1 {isSelected ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30' : 'hover:bg-surface-container dark:hover:bg-slate-800 text-on-surface'}"
+																>
+																	<div class="flex items-center justify-between gap-2 min-w-0">
+																		<span class="text-xs font-bold truncate">{opt.titleName}</span>
+																		<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 {opt.count > 0 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-slate-200/70 dark:bg-slate-800 text-on-surface-variant'}">
+																			{opt.count} org
+																		</span>
+																	</div>
+																	<div class="flex items-center flex-wrap gap-1.5 text-[10px] min-w-0">
+																		<span class="font-mono text-on-surface-variant">{opt.titleCode}</span>
+																		{#if opt.costSalesId}
+																			<span class="px-1.5 py-0.5 rounded font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 truncate max-w-full">
+																				{opt.costSalesId}{opt.costSalesName ? ` · ${opt.costSalesName}` : ''}
+																			</span>
+																		{:else}
+																			<span class="px-1.5 py-0.5 rounded font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+																				Belum ada Cost Sales
+																			</span>
+																		{/if}
+																	</div>
+																</button>
+															{/each}
+														{/if}
+													</div>
+												</div>
+											{/if}
+										</div>
 										<button
 											type="button"
 											onclick={addSubordinateTitle}
 											disabled={!newSubordinateToAdd}
-											class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 cursor-pointer transition-all shrink-0"
+											class="w-full sm:w-auto px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-all shrink-0"
 											title="Tambahkan Jabatan Bawahan"
 										>
 											<span class="material-symbols-outlined text-sm">add</span>
@@ -1070,7 +1409,7 @@
 						</div>
 
 						<!-- DIAGRAM POHON VISUAL 3-LEVEL -->
-						<div class="p-6 rounded-3xl bg-surface-container-low border border-slate-200/80 dark:border-slate-800/80 space-y-4">
+						<div class="p-4 sm:p-6 rounded-2xl sm:rounded-3xl bg-surface-container-low border border-slate-200/80 dark:border-slate-800/80 space-y-4 min-w-0">
 							<div class="text-center space-y-1">
 								<span class="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-primary/10 text-primary border border-primary/20 inline-block">
 									Visual Diagram Pohon Hirarki
@@ -1078,10 +1417,10 @@
 								<h3 class="text-sm font-black text-on-surface">Struktur Lini Komando 3-Tingkat</h3>
 							</div>
 
-							<div class="flex flex-col items-center max-w-xl mx-auto pt-2">
+							<div class="flex flex-col items-center max-w-xl mx-auto pt-2 min-w-0">
 								<!-- LEVEL 1: ATASAN LANGSUNG -->
-								<div class="w-full sm:w-80 p-4 rounded-2xl border transition-all {selectedAtasanKey ? 'bg-surface border-blue-500/40 shadow-xs' : 'bg-slate-100/60 dark:bg-slate-900/40 border-dashed border-slate-300 dark:border-slate-700 text-center'}">
-									<div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-200/60 dark:border-slate-800/60">
+								<div class="w-full sm:w-80 p-3.5 sm:p-4 rounded-2xl border transition-all min-w-0 {selectedAtasanKey ? 'bg-surface border-blue-500/40 shadow-xs' : 'bg-slate-100/60 dark:bg-slate-900/40 border-dashed border-slate-300 dark:border-slate-700 text-center'}">
+									<div class="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200/60 dark:border-slate-800/60">
 										<span class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-600 border border-blue-500/20">
 											Level 1: Atasan Langsung
 										</span>
@@ -1089,7 +1428,7 @@
 											<button 
 												type="button" 
 												onclick={() => selectedAtasanKey = ''}
-												class="text-[10px] text-rose-500 hover:underline font-bold cursor-pointer"
+												class="text-[10px] text-rose-500 hover:underline font-bold cursor-pointer shrink-0"
 												title="Hapus Atasan"
 											>
 												Lepas
@@ -1098,16 +1437,16 @@
 									</div>
 
 									{#if selectedAtasanKey}
-										<div class="flex items-start gap-3">
+										<div class="flex items-start gap-3 min-w-0">
 											<div class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center font-bold text-sm shrink-0 border border-blue-500/20">
 												<span class="material-symbols-outlined text-lg">military_tech</span>
 											</div>
 											<div class="flex-1 min-w-0">
-												<h4 class="text-xs font-bold text-on-surface truncate">
+												<h4 class="text-xs font-bold text-on-surface break-words">
 													{atasanTitleObj?.name || parsedAtasan.titleCode}
 												</h4>
 												<p class="text-[10px] font-mono text-slate-400">{parsedAtasan.titleCode}</p>
-												<div class="mt-1">
+												<div class="mt-1 flex flex-wrap gap-1">
 													{#if parsedAtasan.costSalesId}
 														<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 max-w-full truncate">
 															{parsedAtasan.costSalesId}{atasanCostSalesName ? ` · ${atasanCostSalesName}` : ''}
@@ -1125,10 +1464,10 @@
 													{#if atasanPersonnel.length > 0}
 														<div class="flex flex-col gap-1 mt-1">
 															{#each atasanPersonnel as person (person.id)}
-																<div class="flex items-center gap-1.5 text-xs text-on-surface font-semibold truncate">
+																<div class="flex items-center gap-1.5 text-xs text-on-surface font-semibold min-w-0">
 																	<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
 																	<span class="truncate">{person.name}</span>
-																	<span class="text-[9px] text-slate-400 font-mono">({person.payrollId})</span>
+																	<span class="text-[9px] text-slate-400 font-mono shrink-0">({person.payrollId})</span>
 																</div>
 															{/each}
 														</div>
@@ -1157,13 +1496,13 @@
 								</div>
 
 								<!-- LEVEL 2: KARYAWAN INI (CURRENT EMPLOYEE) -->
-								<div class="w-full sm:w-80 p-4 rounded-2xl bg-surface border-2 border-primary shadow-md relative overflow-hidden">
+								<div class="w-full sm:w-80 p-3.5 sm:p-4 rounded-2xl bg-surface border-2 border-primary shadow-md relative overflow-hidden min-w-0">
 									<div class="absolute top-0 right-0 px-2.5 py-0.5 rounded-bl-xl text-[9px] font-black uppercase tracking-wider bg-primary text-on-primary">
 										Karyawan Ini
 									</div>
 
-									<div class="flex items-start gap-3">
-										<div class="w-11 h-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center font-black text-base shrink-0 border border-primary/20">
+									<div class="flex items-start gap-3 min-w-0">
+										<div class="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center font-black text-sm sm:text-base shrink-0 border border-primary/20">
 											{name ? name.charAt(0).toUpperCase() : 'E'}
 										</div>
 										<div class="flex-1 min-w-0 pr-12">
@@ -1176,7 +1515,7 @@
 											<p class="text-[10px] font-mono text-slate-400 mt-0.5">
 												NIK: {payrollId || 'EMP'}
 											</p>
-											<div class="mt-1.5">
+											<div class="mt-1.5 flex flex-wrap gap-1">
 												{#if costSalesId}
 													<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 max-w-full truncate">
 														{costSalesId}{currentCostSalesName ? ` · ${currentCostSalesName}` : ''}
@@ -1201,26 +1540,26 @@
 								</div>
 
 								<!-- LEVEL 3: TIM BAWAHAN LANGSUNG -->
-								<div class="w-full space-y-3">
-									<div class="flex items-center justify-between px-2">
+								<div class="w-full space-y-3 min-w-0">
+									<div class="flex items-center justify-between px-1 sm:px-2">
 										<span class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
 											Level 3: Tim Bawahan Langsung ({subordinateListWithPersonnel.length} Posisi)
 										</span>
 									</div>
 
 									{#if subordinateListWithPersonnel.length > 0}
-										<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+										<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
 											{#each subordinateListWithPersonnel as sub (sub.key)}
-												<div class="p-3 rounded-2xl bg-surface border border-slate-200 dark:border-slate-800 shadow-2xs relative group">
-													<div class="flex items-start justify-between gap-2">
-														<div class="flex items-start gap-2.5 min-w-0">
+												<div class="p-3 rounded-2xl bg-surface border border-slate-200 dark:border-slate-800 shadow-2xs relative group min-w-0">
+													<div class="flex items-start justify-between gap-2 min-w-0">
+														<div class="flex items-start gap-2.5 min-w-0 flex-1">
 															<div class="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
 																<span class="material-symbols-outlined text-sm">person</span>
 															</div>
-															<div class="min-w-0">
-																<h5 class="text-xs font-bold text-on-surface truncate">{sub.name}</h5>
+															<div class="min-w-0 flex-1">
+																<h5 class="text-xs font-bold text-on-surface break-words">{sub.name}</h5>
 																<p class="text-[10px] font-mono text-slate-400">{sub.code}</p>
-																<div class="mt-1">
+																<div class="mt-1 flex flex-wrap gap-1">
 																	{#if sub.costSalesId}
 																		<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 max-w-full truncate">
 																			{sub.costSalesId}{sub.costSalesName ? ` · ${sub.costSalesName}` : ''}
@@ -1244,14 +1583,14 @@
 													</div>
 
 													<!-- Daftar Personel di Jabatan Bawahan -->
-													<div class="mt-2 pt-2 border-t border-slate-200/50 dark:border-slate-800/50 text-[10px]">
+													<div class="mt-2 pt-2 border-t border-slate-200/50 dark:border-slate-800/50 text-[10px] min-w-0">
 														{#if sub.personnel.length > 0}
 															<div class="flex items-center gap-1 text-slate-500 mb-1">
 																<span class="font-bold">{sub.personnel.length} Personel Aktif:</span>
 															</div>
 															<div class="flex flex-wrap gap-1">
 																{#each sub.personnel as p (p.id)}
-																	<span class="px-1.5 py-0.5 rounded bg-surface-container text-on-surface text-[10px] font-medium truncate max-w-[150px]">
+																	<span class="px-1.5 py-0.5 rounded bg-surface-container text-on-surface text-[10px] font-medium truncate max-w-full">
 																		{p.name}
 																	</span>
 																{/each}
@@ -1277,16 +1616,16 @@
 			</form>
 
 			<!-- Footer -->
-			<div class="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-surface-container-lowest flex items-center justify-between">
-				<div class="text-[11px] text-slate-400">
+			<div class="shrink-0 px-4 py-3 sm:px-6 sm:py-4 border-t border-slate-200 dark:border-slate-800 bg-surface-container-lowest flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+				<div class="text-[11px] text-slate-400 text-center sm:text-left">
 					* Kolom dengan tanda bintang wajib diisi
 				</div>
-				<div class="flex items-center gap-2.5">
+				<div class="flex items-center justify-end gap-2 sm:gap-2.5 w-full sm:w-auto">
 					<button
 						type="button"
 						onclick={closeModal}
 						disabled={isSubmitting}
-						class="px-4 py-2 rounded-xl text-xs font-bold text-on-surface-variant hover:bg-surface-container transition-colors cursor-pointer disabled:opacity-50"
+						class="flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-bold text-on-surface-variant hover:bg-surface-container transition-colors cursor-pointer disabled:opacity-50 text-center"
 					>
 						Batal
 					</button>
@@ -1294,14 +1633,14 @@
 						type="submit"
 						form="edit-employee-form"
 						disabled={isSubmitting}
-						class="px-5 py-2 rounded-xl text-xs font-bold bg-primary text-on-primary hover:bg-primary/90 shadow-sm transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+						class="flex-1 sm:flex-initial px-4 sm:px-5 py-2 rounded-xl text-xs font-bold bg-primary text-on-primary hover:bg-primary/90 shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
 					>
 						{#if isSubmitting}
 							<span class="material-symbols-outlined text-sm animate-spin">progress_activity</span>
 							<span>Menyimpan...</span>
 						{:else}
 							<span class="material-symbols-outlined text-sm">save</span>
-							<span>Simpan Perubahan & Hirarki</span>
+							<span>Simpan Perubahan</span>
 						{/if}
 					</button>
 				</div>
