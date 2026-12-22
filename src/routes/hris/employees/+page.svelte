@@ -11,6 +11,7 @@
 	// Data berasal dari +page.server.ts
 	let employees = $derived(data.employees || []);
 	let directorates = $derived(data.directorates || []);
+	let statusCounts = $derived(data.statusCounts || { active: 0, onLeave: 0, inactive: 0, all: 0 });
 	let titles = $derived(data.titles || []);
 	let divisions = $derived(data.divisions || []);
 	let departments = $derived(data.departments || []);
@@ -24,6 +25,7 @@
 	// State yang sinkron dengan URL
 	let searchQuery = $state($page.url.searchParams.get('search') || '');
 	let activeFilter = $state($page.url.searchParams.get('directorate') || $page.url.searchParams.get('department') || 'All');
+	let statusFilter = $state($page.url.searchParams.get('status') || 'Active');
 	
 	let searchTimer: ReturnType<typeof setTimeout>;
 
@@ -42,6 +44,12 @@
 			url.searchParams.delete('department');
 		}
 		
+		if (statusFilter && statusFilter !== 'Active') {
+			url.searchParams.set('status', statusFilter);
+		} else {
+			url.searchParams.delete('status');
+		}
+
 		// Reset to page 1 whenever search/filter changes
 		url.searchParams.set('page', '1');
 		goto(url.toString(), { keepFocus: true, noScroll: true });
@@ -128,16 +136,30 @@
 			{/each}
 		</div>
 
-		<!-- Search Input -->
-		<div class="relative w-full md:w-80 flex-shrink-0">
-			<span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-lg">search</span>
-			<input 
-				type="text" 
-				bind:value={searchQuery}
-				oninput={handleSearchInput}
-				placeholder="Cari nama, jabatan, NIK..." 
-				class="w-full bg-surface border border-slate-200 dark:border-slate-700 text-on-surface rounded-xl py-2 pl-10 pr-4 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/40"
-			/>
+		<!-- Status Filter & Search Input -->
+		<div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto flex-shrink-0">
+			<select
+				bind:value={statusFilter}
+				onchange={updateQueryParams}
+				aria-label="Filter Status Karyawan"
+				class="bg-surface border border-slate-200 dark:border-slate-700 text-on-surface rounded-xl py-2 px-3.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+			>
+				<option value="Active">Karyawan Aktif ({statusCounts.active})</option>
+				<option value="On Leave">Sedang Cuti Hari Ini ({statusCounts.onLeave})</option>
+				<option value="Inactive">Non-Aktif / Resign ({statusCounts.inactive})</option>
+				<option value="All">Semua Data ({statusCounts.all})</option>
+			</select>
+
+			<div class="relative w-full sm:w-72 flex-shrink-0">
+				<span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-lg">search</span>
+				<input 
+					type="text" 
+					bind:value={searchQuery}
+					oninput={handleSearchInput}
+					placeholder="Cari nama, jabatan, NIK..." 
+					class="w-full bg-surface border border-slate-200 dark:border-slate-700 text-on-surface rounded-xl py-2 pl-10 pr-4 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/40"
+				/>
+			</div>
 		</div>
 	</div>
 
@@ -196,9 +218,13 @@
 											<span class="inline-flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-bold text-xs bg-emerald-500/15 px-3 py-1 rounded-full">
 												<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active
 											</span>
-										{:else}
+										{:else if emp.status === 'On Leave'}
 											<span class="inline-flex items-center gap-2 text-amber-700 dark:text-amber-300 font-bold text-xs bg-amber-500/15 px-3 py-1 rounded-full">
 												<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> On Leave
+											</span>
+										{:else}
+											<span class="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300 font-bold text-xs bg-slate-500/15 px-3 py-1 rounded-full">
+												<span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span> Inactive / Resigned
 											</span>
 										{/if}
 										{#if emp.status_karyawan}
