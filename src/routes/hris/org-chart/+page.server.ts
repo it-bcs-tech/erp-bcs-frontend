@@ -30,23 +30,80 @@ export const load: PageServerLoad = async ({ url }) => {
 			SELECT title_code, title FROM master.m_title ORDER BY title ASC
 		`;
 
-		// 2. Ambil Semua Pemetaan Atasan-Bawahan
+		// 2. Ambil Semua Pemetaan Atasan-Bawahan (termasuk cc_atasan & cc untuk scope Cost Sales)
 		const supervisorMappings = await sql`
-			SELECT id, title_atasan, title_bawahan, approver, status 
+			SELECT id, title_atasan, cc_atasan, title_bawahan, cc, approver, status 
 			FROM master.m_atasan
+			WHERE status IN ('0', '1', 'Y') OR status IS NULL
 		`;
 
-		// Map title_bawahan -> list of title_atasan
-		const atasanByBawahanMap = new Map<string, string[]>();
+		const norm = (v: unknown) => (v ?? '').toString().trim();
+
+		type RawAtasanMapping = {
+			title_atasan: string;
+			cc_atasan: string | null;
+			cc_bawahan: string | null;
+			status: string | null;
+		};
+
+		// Map title_bawahan -> list of mapping rows (scoped + legacy)
+		const mappingsByBawahan = new Map<string, RawAtasanMapping[]>();
 		supervisorMappings.forEach((m: any) => {
-			if (m.title_bawahan && m.title_atasan) {
-				const existing = atasanByBawahanMap.get(m.title_bawahan) || [];
-				if (!existing.includes(m.title_atasan)) {
-					existing.push(m.title_atasan);
-				}
-				atasanByBawahanMap.set(m.title_bawahan, existing);
+			const titleBawahan = norm(m.title_bawahan);
+			const titleAtasan = norm(m.title_atasan);
+			if (titleBawahan && titleAtasan) {
+				const existing = mappingsByBawahan.get(titleBawahan) || [];
+				existing.push({
+					title_atasan: titleAtasan,
+					cc_atasan: norm(m.cc_atasan) || null,
+					cc_bawahan: norm(m.cc) || null,
+					status: norm(m.status) || null
+				});
+				mappingsByBawahan.set(titleBawahan, existing);
 			}
 		});
+
+		function resolveAtasanForEmployee(titleCode: string, costSalesId: string | null | undefined) {
+			const empTitle = norm(titleCode);
+			const empCc = norm(costSalesId);
+			const candidates = mappingsByBawahan.get(empTitle) || [];
+
+			// Prioritaskan baris m_atasan yang scoped ke cost_sales_id karyawan (prefer status = '1')
+			const scoped = empCc ? candidates.filter((m) => m.cc_bawahan === empCc) : [];
+			let effective: RawAtasanMapping[];
+			let hasScopedAtasan = false;
+
+			if (scoped.length > 0) {
+				hasScopedAtasan = true;
+				const activeScoped = scoped.filter((m) => m.status === '1');
+				effective = activeScoped.length > 0 ? activeScoped : scoped;
+			} else {
+				// Fallback ke baris legacy (cc IS NULL OR cc = '')
+				const unscoped = candidates.filter((m) => !m.cc_bawahan);
+				const activeUnscoped = unscoped.filter((m) => m.status === '1');
+				effective = activeUnscoped.length > 0 ? activeUnscoped : unscoped;
+			}
+
+			const seen = new Set<string>();
+			const atasanMappings: Array<{ title_atasan: string; cc_atasan: string | null }> = [];
+			const atasanTitleCodes: string[] = [];
+
+			for (const m of effective) {
+				const key = `${m.title_atasan}::${m.cc_atasan || ''}`;
+				if (!seen.has(key)) {
+					seen.add(key);
+					atasanMappings.push({
+						title_atasan: m.title_atasan,
+						cc_atasan: m.cc_atasan
+					});
+					if (!atasanTitleCodes.includes(m.title_atasan)) {
+						atasanTitleCodes.push(m.title_atasan);
+					}
+				}
+			}
+
+			return { atasanMappings, atasanTitleCodes, hasScopedAtasan };
+		}
 
 		// 3. Ambil Karyawan Aktif
 		let filterCondition = sql`WHERE k.aktif = 'Y'`;
@@ -62,7 +119,7 @@ export const load: PageServerLoad = async ({ url }) => {
 		}
 		if (searchQuery) {
 			const searchPattern = `%${searchQuery}%`;
-			filterCondition = sql`${filterCondition} AND (k.nama_karyawan ILIKE ${searchPattern} OR k.payroll_id ILIKE ${searchPattern} OR t.title ILIKE ${searchPattern})`;
+			filterCondition = sql`${filterCondition} AND (k.nama_karyawan ILIKE ${searchPattern} OR k.payroll_id ILIKE ${searchPattern} OR t.title ILIKE ${searchPattern} OR cs.cost_sales ILIKE ${searchPattern})`;
 		}
 
 		const employees = await sql`
@@ -72,6 +129,8 @@ export const load: PageServerLoad = async ({ url }) => {
 				k.nama_karyawan,
 				k.title as title_code,
 				COALESCE(t.title, k.title) as title_name,
+				k.cost_sales_id,
+				COALESCE(cs.cost_sales, '') as cost_sales_name,
 				k.dept_id,
 				d.dept_name,
 				k.div_id,
@@ -83,6 +142,7 @@ export const load: PageServerLoad = async ({ url }) => {
 				k.telp1
 			FROM master.m_karyawan k
 			LEFT JOIN master.m_title t ON t.title_code = k.title
+			LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 			LEFT JOIN master.m_dept d ON d.dept_code = k.dept_id
 			LEFT JOIN master.m_division dv ON dv.div_code = k.div_id
 			LEFT JOIN master.m_directorat dr ON dr.dir_code = k.dir_id
@@ -113,14 +173,19 @@ export const load: PageServerLoad = async ({ url }) => {
 			return 6;
 		}
 
-		// Transform karyawan dengan atasan_titles & tier level
+		// Transform karyawan dengan atasan_titles, atasan_mappings (cost_sales-aware) & tier level
 		const employeesWithAtasan = employees.map((emp: any) => {
-			const atasanTitleCodes = atasanByBawahanMap.get(emp.title_code) || [];
+			const { atasanMappings, atasanTitleCodes, hasScopedAtasan } = resolveAtasanForEmployee(
+				emp.title_code,
+				emp.cost_sales_id
+			);
 			const tier = getTierLevel(emp.title_name, emp.title_code);
 			return {
 				...emp,
 				tier,
-				atasan_title_codes: atasanTitleCodes
+				atasan_title_codes: atasanTitleCodes,
+				atasan_mappings: atasanMappings,
+				has_scoped_atasan: hasScopedAtasan
 			};
 		});
 
@@ -158,24 +223,29 @@ export const load: PageServerLoad = async ({ url }) => {
 export const actions: Actions = {
 	updateSupervisor: async ({ request }) => {
 		const formData = await request.formData();
-		const titleBawahan = formData.get('title_bawahan')?.toString();
-		const titleAtasan = formData.get('title_atasan')?.toString();
+		const titleBawahan = formData.get('title_bawahan')?.toString()?.trim();
+		const titleAtasan = formData.get('title_atasan')?.toString()?.trim();
+		const ccBawahan = formData.get('cc_bawahan')?.toString()?.trim() || null;
+		const ccAtasan = formData.get('cc_atasan')?.toString()?.trim() || null;
 
 		if (!titleBawahan || !titleAtasan) {
 			return fail(400, { message: 'Title atasan dan bawahan wajib diisi' });
 		}
 
 		try {
-			// Periksa apakah relasi m_atasan sudah ada
+			// Periksa apakah relasi m_atasan sudah ada (termasuk scope cost_sales)
 			const existing = await sql`
 				SELECT id FROM master.m_atasan 
-				WHERE title_bawahan = ${titleBawahan} AND title_atasan = ${titleAtasan}
+				WHERE title_bawahan = ${titleBawahan}
+				  AND title_atasan = ${titleAtasan}
+				  AND COALESCE(TRIM(cc), '') = ${ccBawahan || ''}
+				  AND COALESCE(TRIM(cc_atasan), '') = ${ccAtasan || ''}
 			`;
 
 			if (existing.length === 0) {
 				await sql`
-					INSERT INTO master.m_atasan (title_atasan, title_bawahan, status, create_date)
-					VALUES (${titleAtasan}, ${titleBawahan}, '1', NOW())
+					INSERT INTO master.m_atasan (title_atasan, cc_atasan, title_bawahan, cc, status, create_date)
+					VALUES (${titleAtasan}, ${ccAtasan}, ${titleBawahan}, ${ccBawahan}, '1', NOW())
 				`;
 			}
 

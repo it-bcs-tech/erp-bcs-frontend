@@ -14,6 +14,7 @@
 	let selectedEmp = $state<any>(null);
 	let showModal = $state(false);
 	let selectedNewAtasanTitle = $state('');
+	let selectedNewAtasanCc = $state('');
 
 	// Expanded nodes state for true progressive drilldown hierarchy (key: employee ID string)
 	let expandedNodes = $state<Record<string, boolean>>({});
@@ -115,7 +116,8 @@
 
 	function openEditModal(emp: any) {
 		selectedEmp = emp;
-		selectedNewAtasanTitle = emp.atasan_title_codes?.[0] || '';
+		selectedNewAtasanTitle = emp.atasan_mappings?.[0]?.title_atasan || emp.atasan_title_codes?.[0] || '';
+		selectedNewAtasanCc = emp.atasan_mappings?.[0]?.cc_atasan || '';
 		showModal = true;
 	}
 
@@ -123,6 +125,34 @@
 		showModal = false;
 		selectedEmp = null;
 		selectedNewAtasanTitle = '';
+		selectedNewAtasanCc = '';
+	}
+
+	// Opsi Cost Sales untuk jabatan atasan yang dipilih di modal
+	let atasanCostSalesOptions = $derived.by(() => {
+		if (!selectedNewAtasanTitle) return [];
+		const map = new Map<string, string>();
+		(data.employees || []).forEach((e: any) => {
+			if (e.title_code === selectedNewAtasanTitle && e.cost_sales_id) {
+				if (!map.has(e.cost_sales_id)) {
+					map.set(e.cost_sales_id, e.cost_sales_name || e.cost_sales_id);
+				}
+			}
+		});
+		return Array.from(map.entries()).map(([code, name]) => ({ code, name }));
+	});
+
+	function handleAtasanTitleChange() {
+		if (atasanCostSalesOptions.length === 1) {
+			selectedNewAtasanCc = atasanCostSalesOptions[0].code;
+		} else if (
+			selectedEmp?.cost_sales_id &&
+			atasanCostSalesOptions.some((o) => o.code === selectedEmp.cost_sales_id)
+		) {
+			selectedNewAtasanCc = selectedEmp.cost_sales_id;
+		} else {
+			selectedNewAtasanCc = '';
+		}
 	}
 
 	// Filter divisi berdasarkan direktorat terpilih
@@ -157,36 +187,100 @@
 
 		// 5. Ambil Subordinates (Tier 5 Supervisors & Tier 6 Staff)
 		const subordinatesList = allEmps.filter((e: any) => e.tier >= 5);
+		const supervisorsList = subordinatesList.filter((e: any) => e.tier === 5);
 
-		// Map title_bawahan -> list of title_atasan
-		const atasanByBawahanMap = new Map<string, string[]>();
-		(data.supervisorMappings || []).forEach((m: any) => {
-			if (m.title_bawahan && m.title_atasan) {
-				const existing = atasanByBawahanMap.get(m.title_bawahan) || [];
-				if (!existing.includes(m.title_atasan)) existing.push(m.title_atasan);
-				atasanByBawahanMap.set(m.title_bawahan, existing);
+		const norm = (v: unknown) => (v ?? '').toString().trim();
+
+		// Cek apakah `child` memiliki relasi m_atasan langsung ke `parent` (memperhatikan cc_atasan)
+		function matchesDirectParent(child: any, parent: any): boolean {
+			if (!child || !parent || child.id === parent.id) return false;
+			const mappings: Array<{ title_atasan: string; cc_atasan?: string | null }> =
+				child.atasan_mappings ||
+				(child.atasan_title_codes || []).map((code: string) => ({ title_atasan: code, cc_atasan: null }));
+
+			const parentTitle = norm(parent.title_code);
+			const parentCc = norm(parent.cost_sales_id);
+
+			return mappings.some((m) => {
+				if (norm(m.title_atasan) !== parentTitle) return false;
+				const requiredCc = norm(m.cc_atasan);
+				return !requiredCc || requiredCc === parentCc;
+			});
+		}
+
+		// Resolve parent dari daftar kandidat dengan prioritas exact cc_atasan -> same cost_sales -> dept -> div tie-breaker
+		function resolveParentIdsFromList(child: any, candidates: any[]): Set<number> {
+			const directMatches = candidates.filter((p: any) => matchesDirectParent(child, p));
+			if (directMatches.length <= 1) {
+				return new Set(directMatches.map((p: any) => p.id));
+			}
+
+			const mappings: Array<{ title_atasan: string; cc_atasan?: string | null }> = child.atasan_mappings || [];
+			const exactCcMatches = directMatches.filter((p: any) => {
+				const pTitle = norm(p.title_code);
+				const pCc = norm(p.cost_sales_id);
+				return pCc !== '' && mappings.some((m) => norm(m.title_atasan) === pTitle && norm(m.cc_atasan) === pCc);
+			});
+			if (exactCcMatches.length > 0) {
+				return new Set(exactCcMatches.map((p: any) => p.id));
+			}
+
+			const childCc = norm(child.cost_sales_id);
+			if (childCc) {
+				const sameCc = directMatches.filter((p: any) => norm(p.cost_sales_id) === childCc);
+				if (sameCc.length > 0) return new Set(sameCc.map((p: any) => p.id));
+			}
+
+			if (child.dept_id) {
+				const sameDept = directMatches.filter((p: any) => p.dept_id && p.dept_id === child.dept_id);
+				if (sameDept.length > 0) return new Set(sameDept.map((p: any) => p.id));
+			}
+
+			if (child.div_id) {
+				const sameDiv = directMatches.filter((p: any) => p.div_id && p.div_id === child.div_id);
+				if (sameDiv.length > 0) return new Set(sameDiv.map((p: any) => p.id));
+			}
+
+			return new Set(directMatches.map((p: any) => p.id));
+		}
+
+		// Precompute relasi direct parent (cost_sales-aware) antar tier
+		const directManagersBySubId = new Map<number, Set<number>>();
+		const directSpvsBySubId = new Map<number, Set<number>>();
+		subordinatesList.forEach((sub: any) => {
+			directManagersBySubId.set(sub.id, resolveParentIdsFromList(sub, managersList));
+			if (sub.tier >= 6) {
+				directSpvsBySubId.set(sub.id, resolveParentIdsFromList(sub, supervisorsList));
 			}
 		});
 
-		// Map title_atasan -> list of subordinates employees
-		const subordinatesByAtasanTitleMap = new Map<string, any[]>();
-		subordinatesList.forEach((sub: any) => {
-			const atasanCodes = atasanByBawahanMap.get(sub.title_code) || [];
-			atasanCodes.forEach((ac: string) => {
-				const existing = subordinatesByAtasanTitleMap.get(ac) || [];
-				if (!existing.some((x: any) => x.id === sub.id)) existing.push(sub);
-				subordinatesByAtasanTitleMap.set(ac, existing);
-			});
+		const directGmsByMgrId = new Map<number, Set<number>>();
+		const directDirsByMgrId = new Map<number, Set<number>>();
+		managersList.forEach((mgr: any) => {
+			directGmsByMgrId.set(mgr.id, resolveParentIdsFromList(mgr, gmList));
+			directDirsByMgrId.set(mgr.id, resolveParentIdsFromList(mgr, directorsList));
+		});
+
+		const directDirsByGmId = new Map<number, Set<number>>();
+		gmList.forEach((gm: any) => {
+			directDirsByGmId.set(gm.id, resolveParentIdsFromList(gm, directorsList));
 		});
 
 		// Helper recursive team hierarchy per manager
 		function getSubordinatesForManager(mgr: any) {
-			const directTeam = subordinatesByAtasanTitleMap.get(mgr.title_code) || [];
-			
-			// Tambahkan karyawan dengan dept/divisi sama jika belum terpetakan di atasan spesifik
-			const sameDeptStaff = subordinatesList.filter((s: any) => 
-				(s.dept_id && s.dept_id === mgr.dept_id) || (s.div_id && s.div_id === mgr.div_id)
-			);
+			const mgrCc = norm(mgr.cost_sales_id);
+			const directTeam = subordinatesList.filter((s: any) => directManagersBySubId.get(s.id)?.has(mgr.id));
+
+			// Tambahkan karyawan dengan dept/divisi sama jika belum terpetakan ke manager lain via m_atasan
+			const sameDeptStaff = subordinatesList.filter((s: any) => {
+				const matchedMgrs = directManagersBySubId.get(s.id);
+				if (matchedMgrs && matchedMgrs.size > 0) return false;
+				// Jika punya mapping scoped, hindari menarik lintas cost_sales
+				if (s.has_scoped_atasan && mgrCc && norm(s.cost_sales_id) && norm(s.cost_sales_id) !== mgrCc) {
+					return false;
+				}
+				return (s.dept_id && s.dept_id === mgr.dept_id) || (s.div_id && s.div_id === mgr.div_id);
+			});
 
 			const combinedTeamMap = new Map<number, any>();
 			directTeam.forEach((t: any) => combinedTeamMap.set(t.id, t));
@@ -200,9 +294,11 @@
 			const supervisors = allTeam.filter((m: any) => m.tier === 5);
 			const directStaff = allTeam.filter((m: any) => m.tier >= 6);
 
-			// Susun bawahan di bawah tiap supervisor
+			// Susun bawahan di bawah tiap supervisor (cost_sales-aware)
 			const supervisorsWithStaff = supervisors.map((spv: any) => {
-				const spvDirectStaff = subordinatesByAtasanTitleMap.get(spv.title_code) || [];
+				const spvDirectStaff = subordinatesList.filter(
+					(sub: any) => sub.tier >= 6 && directSpvsBySubId.get(sub.id)?.has(spv.id)
+				);
 				return {
 					...spv,
 					staff: spvDirectStaff
@@ -224,9 +320,12 @@
 		// Helper memasangkan managers ke GM
 		function getManagersForGm(gm: any) {
 			const gmManagers = managersList.filter((mgr: any) => {
-				const isDirectSub = (mgr.atasan_title_codes || []).includes(gm.title_code);
+				const matchedGms = directGmsByMgrId.get(mgr.id);
+				const matchedDirs = directDirsByMgrId.get(mgr.id);
+				if (matchedGms && matchedGms.size > 0) return matchedGms.has(gm.id);
+				if (matchedDirs && matchedDirs.size > 0) return false;
 				const isSameDiv = (mgr.div_id && mgr.div_id === gm.div_id) || (mgr.dir_id && mgr.dir_id === gm.dir_id);
-				return isDirectSub || isSameDiv;
+				return isSameDiv;
 			});
 
 			gmManagers.forEach((m: any) => assignedManagerIds.add(m.id));
@@ -241,9 +340,10 @@
 		const directorsHierarchy = directorsList.map((dir: any) => {
 			// Cari GM di bawah Direktur ini
 			const dirGms = gmList.filter((gm: any) => {
-				const isDirectSub = (gm.atasan_title_codes || []).includes(dir.title_code);
-				const isSameDir = (gm.dir_id && gm.dir_id === dir.dir_id);
-				return isDirectSub || isSameDir;
+				const matchedDirs = directDirsByGmId.get(gm.id);
+				if (matchedDirs && matchedDirs.size > 0) return matchedDirs.has(dir.id);
+				const isSameDir = gm.dir_id && gm.dir_id === dir.dir_id;
+				return isSameDir;
 			});
 
 			dirGms.forEach((gm: any) => assignedGmIds.add(gm.id));
@@ -256,9 +356,10 @@
 			// Cari Manager yang langsung lapor ke Direktur (tanpa GM)
 			const directManagers = managersList.filter((mgr: any) => {
 				if (assignedManagerIds.has(mgr.id)) return false;
-				const isDirectSub = (mgr.atasan_title_codes || []).includes(dir.title_code);
-				const isSameDir = (mgr.dir_id && mgr.dir_id === dir.dir_id);
-				return isDirectSub || isSameDir;
+				const matchedDirs = directDirsByMgrId.get(mgr.id);
+				if (matchedDirs && matchedDirs.size > 0) return matchedDirs.has(dir.id);
+				const isSameDir = mgr.dir_id && mgr.dir_id === dir.dir_id;
+				return isSameDir;
 			});
 
 			directManagers.forEach((m: any) => assignedManagerIds.add(m.id));
@@ -1196,9 +1297,21 @@
 									<td class="px-5 py-4 text-xs font-medium text-on-surface-variant">
 										<p class="font-semibold text-on-surface">{emp.dept_name || '-'}</p>
 										<p class="text-[10px] text-slate-400">{emp.div_name || '-'}</p>
+										{#if emp.cost_sales_name || emp.cost_sales_id}
+											<p class="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold mt-0.5">
+												CC: {emp.cost_sales_name || emp.cost_sales_id}{#if emp.cost_sales_id && emp.cost_sales_name} ({emp.cost_sales_id}){/if}
+											</p>
+										{/if}
 									</td>
 									<td class="px-5 py-4">
-										{#if emp.atasan_title_codes && emp.atasan_title_codes.length > 0}
+										{#if emp.atasan_mappings && emp.atasan_mappings.length > 0}
+											{#each emp.atasan_mappings as atasanMap}
+												{@const atasanObj = data.titles.find((t: any) => t.title_code === atasanMap.title_atasan)}
+												<span class="inline-block px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-600 font-bold text-xs border border-emerald-500/20 mr-1 my-0.5">
+													{atasanObj ? atasanObj.title : atasanMap.title_atasan}{#if atasanMap.cc_atasan} · {atasanMap.cc_atasan}{/if}
+												</span>
+											{/each}
+										{:else if emp.atasan_title_codes && emp.atasan_title_codes.length > 0}
 											{#each emp.atasan_title_codes as atasanCode}
 												{@const atasanObj = data.titles.find((t: any) => t.title_code === atasanCode)}
 												<span class="inline-block px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-600 font-bold text-xs border border-emerald-500/20 mr-1 my-0.5">
@@ -1254,6 +1367,7 @@
 				};
 			}} class="p-6 space-y-5">
 				<input type="hidden" name="title_bawahan" value={selectedEmp.title_code} />
+				<input type="hidden" name="cc_bawahan" value={selectedEmp.cost_sales_id || ''} />
 
 				<!-- Profile Info Karyawan -->
 				<div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 flex items-center gap-3">
@@ -1263,7 +1377,9 @@
 					<div>
 						<h3 class="font-bold text-sm text-on-surface">{selectedEmp.nama_karyawan}</h3>
 						<p class="text-xs font-semibold text-primary">{selectedEmp.title_name}</p>
-						<p class="text-[10px] text-slate-400 font-mono">NIK: {selectedEmp.payroll_id} | Code: {selectedEmp.title_code}</p>
+						<p class="text-[10px] text-slate-400 font-mono">
+							NIK: {selectedEmp.payroll_id} | Code: {selectedEmp.title_code}{#if selectedEmp.cost_sales_id} | CC: {selectedEmp.cost_sales_name || selectedEmp.cost_sales_id} ({selectedEmp.cost_sales_id}){/if}
+						</p>
 					</div>
 				</div>
 
@@ -1276,6 +1392,7 @@
 						id="title_atasan_select"
 						name="title_atasan"
 						bind:value={selectedNewAtasanTitle}
+						onchange={handleAtasanTitleChange}
 						required
 						class="w-full bg-surface border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-sm font-semibold text-on-surface focus:ring-2 focus:ring-primary/20"
 					>
@@ -1284,6 +1401,26 @@
 							<option value={t.title_code}>{t.title} ({t.title_code})</option>
 						{/each}
 					</select>
+					{#if atasanCostSalesOptions.length > 1}
+						<div class="pt-2 space-y-1">
+							<label for="cc_atasan_select" class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider block">
+								Cost Sales Atasan (Opsional):
+							</label>
+							<select
+								id="cc_atasan_select"
+								name="cc_atasan"
+								bind:value={selectedNewAtasanCc}
+								class="w-full bg-surface border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 text-xs font-semibold text-on-surface focus:ring-2 focus:ring-primary/20"
+							>
+								<option value="">Semua Cost Sales (Umum)</option>
+								{#each atasanCostSalesOptions as opt}
+									<option value={opt.code}>{opt.name} ({opt.code})</option>
+								{/each}
+							</select>
+						</div>
+					{:else}
+						<input type="hidden" name="cc_atasan" value={selectedNewAtasanCc} />
+					{/if}
 					<p class="text-[11px] text-slate-400">
 						Atasan ini akan menjadi approver otomatis untuk Cuti, Lembur, Kasbon, dan Penilaian Kinerja karyawan dengan jabatan ini.
 					</p>

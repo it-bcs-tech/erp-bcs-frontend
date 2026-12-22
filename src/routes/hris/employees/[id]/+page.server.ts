@@ -4,7 +4,12 @@ import { error, fail } from '@sveltejs/kit';
 import { calculateExpiryGate } from '$lib/server/dms';
 import { logError } from '$lib/utils/logger';
 import sql from '$lib/server/db';
-import { getEmployeeMasterLookups, updateEmployeeRecord, type UpdateEmployeeData } from '$lib/server/hris/employeeService';
+import {
+	getEmployeeMasterLookups,
+	updateEmployeeRecord,
+	type UpdateEmployeeData,
+	type SubordinateTarget
+} from '$lib/server/hris/employeeService';
 
 export const load: PageServerLoad = async ({ params, cookies }) => {
 	const authToken = cookies.get('auth_token');
@@ -24,12 +29,14 @@ export const load: PageServerLoad = async ({ params, cookies }) => {
 					t.title as job_title,
 					d.dept_name,
 					div.div_name,
+					COALESCE(cs.cost_sales, '') as cost_sales_name,
 					loc.loc_name as nama_lokasi,
 					loc.city as kota_lokasi
 				FROM master.m_karyawan k
 				LEFT JOIN master.m_title t ON t.title_code = k.title
 				LEFT JOIN master.m_dept d ON d.dept_code = k.dept_id
 				LEFT JOIN master.m_division div ON div.div_code = k.div_id
+				LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 				LEFT JOIN master.m_lokasi loc ON loc.loc_code = k.lokasi
 				WHERE k.id = ${empNumericId > 0 ? empNumericId : -1} 
 				   OR k.payroll_id = ${empId}
@@ -77,6 +84,9 @@ export const load: PageServerLoad = async ({ params, cookies }) => {
 				div_id: dbKaryawan.div_id,
 				dept_id: dbKaryawan.dept_id,
 				dir_id: dbKaryawan.dir_id,
+				cost_sales_id: dbKaryawan.cost_sales_id || null,
+				costSalesId: dbKaryawan.cost_sales_id || '',
+				costSalesName: dbKaryawan.cost_sales_name || '',
 				directorate: dbKaryawan.div_name || 'Operations',
 				div_name: dbKaryawan.div_name,
 				dept_name: dbKaryawan.dept_name,
@@ -139,6 +149,9 @@ export const load: PageServerLoad = async ({ params, cookies }) => {
 		employee.div_id = employee.div_id || dbKaryawan.div_id;
 		employee.dept_id = employee.dept_id || dbKaryawan.dept_id;
 		employee.dir_id = employee.dir_id || dbKaryawan.dir_id;
+		employee.cost_sales_id = employee.cost_sales_id || employee.costSalesId || dbKaryawan.cost_sales_id || null;
+		employee.costSalesId = employee.cost_sales_id || '';
+		employee.costSalesName = employee.costSalesName || dbKaryawan.cost_sales_name || '';
 		employee.directorate = employee.directorate || dbKaryawan.div_name;
 		employee.div_name = employee.div_name || dbKaryawan.div_name;
 		employee.department = typeof employee.department === 'object' ? (employee.department.name || dbKaryawan.dept_name || 'General') : (employee.department || dbKaryawan.dept_name || 'General');
@@ -474,6 +487,7 @@ export const load: PageServerLoad = async ({ params, cookies }) => {
 		titles: lookups.titles,
 		divisions: lookups.divisions,
 		departments: lookups.departments,
+		costSales: lookups.costSales,
 		supervisorMappings: lookups.supervisorMappings,
 		activePersonnel: lookups.activePersonnel,
 		locations: lookups.locations,
@@ -544,10 +558,13 @@ export const actions: Actions = {
 
 		try {
 			const subRaw = formData.get('subordinate_titles')?.toString();
-			let subordinate_titles: string[] | null = null;
+			let subordinate_titles: Array<string | SubordinateTarget> | null = null;
 			if (subRaw) {
 				try {
-					subordinate_titles = JSON.parse(subRaw);
+					const parsed = JSON.parse(subRaw);
+					if (Array.isArray(parsed)) {
+						subordinate_titles = parsed;
+					}
 				} catch {
 					subordinate_titles = subRaw.split(',').map((s) => s.trim()).filter(Boolean);
 				}
@@ -561,6 +578,7 @@ export const actions: Actions = {
 				title: formData.get('title')?.toString() || null,
 				div_id: formData.get('div_id')?.toString() || null,
 				dept_id: formData.get('dept_id')?.toString() || null,
+				cost_sales_id: formData.get('cost_sales_id')?.toString() || null,
 				lokasi: formData.get('lokasi')?.toString() || null,
 				status: formData.get('status')?.toString() || formData.get('status_karyawan')?.toString() || 'PERMANENT',
 				aktif: formData.get('aktif')?.toString() || 'Y',
@@ -577,6 +595,7 @@ export const actions: Actions = {
 				pendidikan_terakhir: formData.get('pendidikan_terakhir')?.toString() || null,
 				jurusan: formData.get('jurusan')?.toString() || null,
 				title_atasan: formData.get('title_atasan')?.toString() || null,
+				cc_atasan: formData.get('cc_atasan')?.toString() || null,
 				subordinate_titles
 			};
 

@@ -1,6 +1,11 @@
 import sql from '$lib/server/db';
 import { logError } from '$lib/utils/logger';
 
+export interface SubordinateTarget {
+	titleCode: string;
+	costSalesId?: string | null;
+}
+
 export interface UpdateEmployeeData {
 	id: number;
 	nama_karyawan: string;
@@ -9,6 +14,7 @@ export interface UpdateEmployeeData {
 	title?: string | null;
 	div_id?: string | null;
 	dept_id?: string | null;
+	cost_sales_id?: string | null;
 	lokasi?: string | null;
 	status?: string | null;
 	aktif?: string | null;
@@ -25,7 +31,8 @@ export interface UpdateEmployeeData {
 	pendidikan_terakhir?: string | null;
 	jurusan?: string | null;
 	title_atasan?: string | null;
-	subordinate_titles?: string[] | null;
+	cc_atasan?: string | null;
+	subordinate_titles?: Array<string | SubordinateTarget> | null;
 }
 
 export interface CreateEmployeeData {
@@ -36,6 +43,7 @@ export interface CreateEmployeeData {
 	title?: string | null;
 	div_id?: string | null;
 	dept_id?: string | null;
+	cost_sales_id?: string | null;
 	lokasi?: string | null;
 	status?: string | null;
 	aktif?: string | null;
@@ -52,7 +60,90 @@ export interface CreateEmployeeData {
 	pendidikan_terakhir?: string | null;
 	jurusan?: string | null;
 	title_atasan?: string | null;
-	subordinate_titles?: string[] | null;
+	cc_atasan?: string | null;
+	subordinate_titles?: Array<string | SubordinateTarget> | null;
+}
+
+/**
+ * Normalisasi target bawahan: mendukung object `{ titleCode, costSalesId }`
+ * maupun string legacy `"JB_123"` atau composite `"JB_123::CC107"`.
+ * Trim whitespace dan deduplikasi berdasarkan `(titleCode, costSalesId || '')`.
+ */
+export function normalizeSubordinateTargets(
+	raw?: Array<string | SubordinateTarget> | null
+): Array<{ titleCode: string; costSalesId: string | null }> {
+	if (!Array.isArray(raw)) return [];
+
+	const seen = new Set<string>();
+	const result: Array<{ titleCode: string; costSalesId: string | null }> = [];
+
+	for (const item of raw) {
+		let titleCode = '';
+		let costSalesId: string | null = null;
+
+		if (typeof item === 'string') {
+			const trimmed = item.trim();
+			if (!trimmed) continue;
+			if (trimmed.includes('::')) {
+				const [rawTitle, ...ccParts] = trimmed.split('::');
+				titleCode = (rawTitle || '').trim();
+				const ccStr = ccParts.join('::').trim();
+				costSalesId = ccStr || null;
+			} else {
+				titleCode = trimmed;
+			}
+		} else if (item && typeof item === 'object') {
+			const rawTitle = typeof item.titleCode === 'string' ? item.titleCode.trim() : '';
+			if (!rawTitle) continue;
+			if (rawTitle.includes('::')) {
+				const [parsedTitle, ...ccParts] = rawTitle.split('::');
+				titleCode = (parsedTitle || '').trim();
+				const embeddedCc = ccParts.join('::').trim();
+				const explicitCc = typeof item.costSalesId === 'string' ? item.costSalesId.trim() : '';
+				costSalesId = explicitCc || embeddedCc || null;
+			} else {
+				titleCode = rawTitle;
+				const explicitCc = typeof item.costSalesId === 'string' ? item.costSalesId.trim() : '';
+				costSalesId = explicitCc || null;
+			}
+		}
+
+		if (!titleCode) continue;
+		const dedupeKey = `${titleCode}::${costSalesId || ''}`;
+		if (seen.has(dedupeKey)) continue;
+		seen.add(dedupeKey);
+		result.push({ titleCode, costSalesId });
+	}
+
+	return result;
+}
+
+/**
+ * Parse target atasan langsung: mendukung `"JB_167::CC104"` atau plain `"JB_167"` + `cc_atasan`
+ */
+function parseSupervisorTarget(
+	titleAtasan?: string | null,
+	ccAtasan?: string | null
+): { titleCode: string; costSalesId: string | null } | null {
+	if (!titleAtasan || !titleAtasan.trim()) return null;
+	const trimmed = titleAtasan.trim();
+	const explicitCc = ccAtasan?.trim() || null;
+
+	if (trimmed.includes('::')) {
+		const [rawTitle, ...ccParts] = trimmed.split('::');
+		const titleCode = (rawTitle || '').trim();
+		if (!titleCode) return null;
+		const embeddedCc = ccParts.join('::').trim() || null;
+		return {
+			titleCode,
+			costSalesId: explicitCc || embeddedCc || null
+		};
+	}
+
+	return {
+		titleCode: trimmed,
+		costSalesId: explicitCc
+	};
 }
 
 /**
@@ -99,6 +190,7 @@ export async function updateEmployeeRecord(data: UpdateEmployeeData) {
 		const genderVal = normalizeGender(data.jenis_kelamin);
 		const statusVal = normalizeStatus(data.status);
 		const titleVal = data.title?.trim() || null;
+		const costSalesVal = data.cost_sales_id?.trim() || null;
 
 		const result = await sql`
 			UPDATE master.m_karyawan
@@ -109,6 +201,7 @@ export async function updateEmployeeRecord(data: UpdateEmployeeData) {
 				title = ${titleVal},
 				div_id = ${data.div_id?.trim() || null},
 				dept_id = ${data.dept_id?.trim() || null},
+				cost_sales_id = COALESCE(${costSalesVal}, cost_sales_id),
 				lokasi = ${data.lokasi?.trim() || 'Head Office Cilegon'},
 				status = ${statusVal},
 				aktif = ${data.aktif === 'N' ? 'N' : 'Y'},
@@ -126,45 +219,94 @@ export async function updateEmployeeRecord(data: UpdateEmployeeData) {
 				jurusan = ${data.jurusan?.trim() || null},
 				last_updated = NOW()
 			WHERE id = ${data.id}
-			RETURNING id, payroll_id, nama_karyawan, email, telp1, title, div_id, dept_id, aktif, status;
+			RETURNING id, payroll_id, nama_karyawan, email, telp1, title, div_id, dept_id, cost_sales_id, aktif, status;
 		`;
 
 		if (result.length === 0) {
 			throw new Error('Data karyawan tidak ditemukan atau sudah dihapus.');
 		}
 
+		const empCcVal = result[0].cost_sales_id?.trim() || null;
+
 		// Update Hirarki di master.m_atasan jika jabatan karyawan valid
 		if (titleVal) {
-			// 1. Update Atasan Langsung (title_atasan untuk title_bawahan = titleVal)
-			if (data.title_atasan && data.title_atasan.trim()) {
-				const atasanCode = data.title_atasan.trim();
-				// Hapus relasi atasan lama untuk jabatan bawahan ini
-				await sql`
-					DELETE FROM master.m_atasan 
-					WHERE title_bawahan = ${titleVal};
-				`;
-				// Masukkan relasi baru
-				await sql`
-					INSERT INTO master.m_atasan (title_atasan, title_bawahan, status, create_date)
-					VALUES (${atasanCode}, ${titleVal}, '1', NOW());
-				`;
-			}
+			const ccCountRows = await sql`
+				SELECT COUNT(DISTINCT cost_sales_id)::int AS cc_count
+				FROM master.m_karyawan
+				WHERE aktif = 'Y'
+				  AND title = ${titleVal}
+				  AND cost_sales_id IS NOT NULL
+				  AND TRIM(cost_sales_id) != ''
+			`;
+			const distinctCcCount = ccCountRows[0]?.cc_count ?? 0;
+			const isSingleCcTitle = distinctCcCount <= 1;
 
-			// 2. Update Tim Bawahan Langsung (title_atasan = titleVal)
-			if (data.subordinate_titles && Array.isArray(data.subordinate_titles)) {
-				// Ambil bawahan lama
-				await sql`
-					DELETE FROM master.m_atasan 
-					WHERE title_atasan = ${titleVal};
-				`;
-				for (const subCode of data.subordinate_titles) {
-					if (subCode && subCode.trim() && subCode.trim() !== titleVal) {
+			// 1. Update Atasan Langsung (title_atasan untuk title_bawahan = titleVal, scoped by cc)
+			const atasanTarget = parseSupervisorTarget(data.title_atasan, data.cc_atasan);
+			if (atasanTarget) {
+				if (empCcVal) {
+					await sql`
+						DELETE FROM master.m_atasan
+						WHERE title_bawahan = ${titleVal}
+						  AND cc = ${empCcVal};
+					`;
+					if (isSingleCcTitle) {
 						await sql`
-							INSERT INTO master.m_atasan (title_atasan, title_bawahan, status, create_date)
-							VALUES (${titleVal}, ${subCode.trim()}, '1', NOW())
-							ON CONFLICT DO NOTHING;
+							DELETE FROM master.m_atasan
+							WHERE title_bawahan = ${titleVal}
+							  AND (cc IS NULL OR cc = '');
 						`;
 					}
+				} else {
+					await sql`
+						DELETE FROM master.m_atasan
+						WHERE title_bawahan = ${titleVal}
+						  AND (cc IS NULL OR cc = '');
+					`;
+				}
+
+				const isSelfSupervisor =
+					atasanTarget.titleCode === titleVal && (atasanTarget.costSalesId || '') === (empCcVal || '');
+				if (!isSelfSupervisor) {
+					await sql`
+						INSERT INTO master.m_atasan (title_atasan, cc_atasan, title_bawahan, cc, status, create_date)
+						VALUES (${atasanTarget.titleCode}, ${atasanTarget.costSalesId || null}, ${titleVal}, ${empCcVal}, '1', NOW());
+					`;
+				}
+			}
+
+			// 2. Update Tim Bawahan Langsung (title_atasan = titleVal, scoped by cc_atasan)
+			if (Array.isArray(data.subordinate_titles)) {
+				if (empCcVal) {
+					await sql`
+						DELETE FROM master.m_atasan
+						WHERE title_atasan = ${titleVal}
+						  AND cc_atasan = ${empCcVal};
+					`;
+					if (isSingleCcTitle) {
+						await sql`
+							DELETE FROM master.m_atasan
+							WHERE title_atasan = ${titleVal}
+							  AND (cc_atasan IS NULL OR cc_atasan = '');
+						`;
+					}
+				} else {
+					await sql`
+						DELETE FROM master.m_atasan
+						WHERE title_atasan = ${titleVal}
+						  AND (cc_atasan IS NULL OR cc_atasan = '');
+					`;
+				}
+
+				const normalizedSubs = normalizeSubordinateTargets(data.subordinate_titles);
+				for (const sub of normalizedSubs) {
+					if (sub.titleCode === titleVal && (sub.costSalesId || '') === (empCcVal || '')) {
+						continue;
+					}
+					await sql`
+						INSERT INTO master.m_atasan (title_atasan, cc_atasan, title_bawahan, cc, status, create_date)
+						VALUES (${titleVal}, ${empCcVal}, ${sub.titleCode}, ${sub.costSalesId || null}, '1', NOW());
+					`;
 				}
 			}
 		}
@@ -220,6 +362,7 @@ export async function createEmployeeRecord(data: CreateEmployeeData) {
 		const genderVal = normalizeGender(data.jenis_kelamin);
 		const statusVal = normalizeStatus(data.status);
 		const titleVal = data.title?.trim() || null;
+		const costSalesVal = data.cost_sales_id?.trim() || null;
 		const ptkpVal = data.marital_status?.trim() || 'TK-0';
 		const payrollIdVal = data.payroll_id?.trim() || (await generateNextPayrollId(data.tgl_masuk || undefined));
 
@@ -232,6 +375,7 @@ export async function createEmployeeRecord(data: CreateEmployeeData) {
 				title,
 				div_id,
 				dept_id,
+				cost_sales_id,
 				lokasi,
 				status,
 				aktif,
@@ -260,6 +404,7 @@ export async function createEmployeeRecord(data: CreateEmployeeData) {
 				${titleVal},
 				${data.div_id?.trim() || null},
 				${data.dept_id?.trim() || null},
+				${costSalesVal},
 				${data.lokasi?.trim() || 'Head Office Cilegon'},
 				${statusVal},
 				${data.aktif === 'N' ? 'N' : 'Y'},
@@ -281,7 +426,7 @@ export async function createEmployeeRecord(data: CreateEmployeeData) {
 				NOW(),
 				NOW()
 			)
-			RETURNING id, payroll_id, nama_karyawan, email, telp1, title, div_id, dept_id, aktif, status;
+			RETURNING id, payroll_id, nama_karyawan, email, telp1, title, div_id, dept_id, cost_sales_id, aktif, status;
 		`;
 
 		if (result.length === 0) {
@@ -289,26 +434,53 @@ export async function createEmployeeRecord(data: CreateEmployeeData) {
 		}
 
 		const newEmployee = result[0];
+		const empCcVal = newEmployee.cost_sales_id?.trim() || null;
 
 		// Simpan Hirarki di master.m_atasan jika jabatan valid
 		if (titleVal) {
 			// 1. Hubungkan Atasan Langsung
-			if (data.title_atasan && data.title_atasan.trim()) {
-				await sql`
-					INSERT INTO master.m_atasan (title_atasan, title_bawahan, status, create_date)
-					VALUES (${data.title_atasan.trim()}, ${titleVal}, '1', NOW())
-					ON CONFLICT DO NOTHING;
+			const atasanTarget = parseSupervisorTarget(data.title_atasan, data.cc_atasan);
+			if (
+				atasanTarget &&
+				!(atasanTarget.titleCode === titleVal && (atasanTarget.costSalesId || '') === (empCcVal || ''))
+			) {
+				const existingSup = await sql`
+					SELECT id FROM master.m_atasan
+					WHERE title_atasan = ${atasanTarget.titleCode}
+					  AND COALESCE(cc_atasan, '') = ${atasanTarget.costSalesId || ''}
+					  AND title_bawahan = ${titleVal}
+					  AND COALESCE(cc, '') = ${empCcVal || ''}
+					  AND status = '1'
+					LIMIT 1
 				`;
+				if (existingSup.length === 0) {
+					await sql`
+						INSERT INTO master.m_atasan (title_atasan, cc_atasan, title_bawahan, cc, status, create_date)
+						VALUES (${atasanTarget.titleCode}, ${atasanTarget.costSalesId || null}, ${titleVal}, ${empCcVal}, '1', NOW());
+					`;
+				}
 			}
 
 			// 2. Hubungkan Bawahan Langsung
-			if (data.subordinate_titles && Array.isArray(data.subordinate_titles)) {
-				for (const subCode of data.subordinate_titles) {
-					if (subCode && subCode.trim() && subCode.trim() !== titleVal) {
+			if (Array.isArray(data.subordinate_titles)) {
+				const normalizedSubs = normalizeSubordinateTargets(data.subordinate_titles);
+				for (const sub of normalizedSubs) {
+					if (sub.titleCode === titleVal && (sub.costSalesId || '') === (empCcVal || '')) {
+						continue;
+					}
+					const existingSub = await sql`
+						SELECT id FROM master.m_atasan
+						WHERE title_atasan = ${titleVal}
+						  AND COALESCE(cc_atasan, '') = ${empCcVal || ''}
+						  AND title_bawahan = ${sub.titleCode}
+						  AND COALESCE(cc, '') = ${sub.costSalesId || ''}
+						  AND status = '1'
+						LIMIT 1
+					`;
+					if (existingSub.length === 0) {
 						await sql`
-							INSERT INTO master.m_atasan (title_atasan, title_bawahan, status, create_date)
-							VALUES (${titleVal}, ${subCode.trim()}, '1', NOW())
-							ON CONFLICT DO NOTHING;
+							INSERT INTO master.m_atasan (title_atasan, cc_atasan, title_bawahan, cc, status, create_date)
+							VALUES (${titleVal}, ${empCcVal}, ${sub.titleCode}, ${sub.costSalesId || null}, '1', NOW());
 						`;
 					}
 				}
@@ -331,11 +503,11 @@ export async function createEmployeeRecord(data: CreateEmployeeData) {
  */
 export async function getEmployeeMasterLookups() {
 	try {
-		const [titles, divisions, departments, supervisorMappings, activePersonnel, locations, nextPayrollId] = await Promise.all([
+		const [titles, divisions, departments, costSales, supervisorMappings, activePersonnel, locations, nextPayrollId] = await Promise.all([
 			sql<any[]>`
 				SELECT title_code, title, active 
 				FROM master.m_title 
-				WHERE active = 'Y' 
+				WHERE UPPER(COALESCE(active, 'N')) = 'Y' 
 				   OR title_code IN (SELECT DISTINCT title FROM master.m_karyawan WHERE title IS NOT NULL)
 				ORDER BY title ASC
 			`,
@@ -347,12 +519,25 @@ export async function getEmployeeMasterLookups() {
 				  AND (active = 'Y' OR dept_code IN (SELECT DISTINCT dept_id FROM master.m_karyawan WHERE dept_id IS NOT NULL))
 				ORDER BY dept_name ASC
 			`,
-			sql<any[]>`SELECT id, title_atasan, title_bawahan FROM master.m_atasan WHERE status IN ('0', '1', 'Y') OR status IS NULL`,
+			sql<any[]>`
+				SELECT cost_sales_code, cost_sales, dept_code, active
+				FROM master.m_cost_sales
+				WHERE UPPER(COALESCE(active, 'N')) = 'Y'
+				   OR cost_sales_code IN (SELECT DISTINCT cost_sales_id FROM master.m_karyawan WHERE cost_sales_id IS NOT NULL)
+				ORDER BY cost_sales ASC
+			`,
+			sql<any[]>`
+				SELECT id, title_atasan, cc_atasan, title_bawahan, cc, status
+				FROM master.m_atasan
+				WHERE status IN ('0', '1', 'Y') OR status IS NULL
+			`,
 			sql<any[]>`
 				SELECT 
 					k.id, k.payroll_id, k.nama_karyawan as name, k.title as title_code, 
+					k.cost_sales_id, COALESCE(cs.cost_sales, '') as cost_sales_name,
 					COALESCE(k.foto, '') as avatar, k.div_id, k.dept_id
 				FROM master.m_karyawan k
+				LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 				WHERE k.aktif = 'Y'
 				ORDER BY k.nama_karyawan ASC
 			`,
@@ -364,16 +549,27 @@ export async function getEmployeeMasterLookups() {
 			titles: titles.map(t => ({ code: t.title_code, name: t.title, active: t.active })),
 			divisions: divisions.map(d => ({ code: d.div_code, name: d.div_name })),
 			departments: departments.map(d => ({ code: d.dept_code, name: d.dept_name, divCode: d.div_code })),
+			costSales: costSales.map(c => ({
+				code: c.cost_sales_code,
+				name: c.cost_sales,
+				deptCode: c.dept_code,
+				active: c.active
+			})),
 			supervisorMappings: supervisorMappings.map(m => ({
 				id: m.id,
 				titleAtasan: m.title_atasan,
-				titleBawahan: m.title_bawahan
+				ccAtasan: m.cc_atasan || null,
+				titleBawahan: m.title_bawahan,
+				ccBawahan: m.cc || null,
+				status: m.status || null
 			})),
 			activePersonnel: activePersonnel.map(p => ({
 				id: p.id,
 				payrollId: p.payroll_id,
 				name: p.name,
 				titleCode: p.title_code,
+				costSalesId: p.cost_sales_id || '',
+				costSalesName: p.cost_sales_name || '',
 				avatar: p.avatar,
 				divId: p.div_id,
 				deptId: p.dept_id
@@ -391,6 +587,7 @@ export async function getEmployeeMasterLookups() {
 			titles: [],
 			divisions: [],
 			departments: [],
+			costSales: [],
 			supervisorMappings: [],
 			activePersonnel: [],
 			locations: [],

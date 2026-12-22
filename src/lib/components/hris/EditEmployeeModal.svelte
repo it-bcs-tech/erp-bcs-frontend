@@ -10,8 +10,26 @@
 		titles?: Array<{ code: string; name: string; active?: string }>;
 		divisions?: Array<{ code: string; name: string }>;
 		departments?: Array<{ code: string; name: string; divCode?: string }>;
-		supervisorMappings?: Array<{ id: number; titleAtasan: string; titleBawahan: string }>;
-		activePersonnel?: Array<{ id: number; payrollId: string; name: string; titleCode: string; avatar?: string; divId?: string; deptId?: string }>;
+		costSales?: Array<{ code: string; name: string; deptCode?: string; active?: string }>;
+		supervisorMappings?: Array<{
+			id: number;
+			titleAtasan: string;
+			ccAtasan?: string | null;
+			titleBawahan: string;
+			ccBawahan?: string | null;
+			status?: string | null;
+		}>;
+		activePersonnel?: Array<{
+			id: number;
+			payrollId: string;
+			name: string;
+			titleCode: string;
+			costSalesId?: string;
+			costSalesName?: string;
+			avatar?: string;
+			divId?: string;
+			deptId?: string;
+		}>;
 		locations?: Array<{ code: string; name: string; city?: string }>;
 		actionUrl?: string;
 		onSaved?: (updated: any) => void;
@@ -23,6 +41,7 @@
 		titles = [],
 		divisions = [],
 		departments = [],
+		costSales = [],
 		supervisorMappings = [],
 		activePersonnel = [],
 		locations = [],
@@ -44,6 +63,7 @@
 	let titleCode = $state('');
 	let divCode = $state('');
 	let deptCode = $state('');
+	let costSalesId = $state('');
 	let statusKaryawan = $state('PERMANENT');
 	let isActive = $state('Y');
 	let joinDate = $state('');
@@ -60,22 +80,125 @@
 	let education = $state('S1');
 	let major = $state('');
 
-	// State Hirarki Atasan & Bawahan
-	let selectedAtasanTitle = $state('');
-	let selectedSubordinateTitles = $state<string[]>([]);
+	// State Hirarki Atasan & Bawahan (Composite key: "titleCode::costSalesId" atau "titleCode")
+	let selectedAtasanKey = $state('');
+	let selectedSubordinateKeys = $state<string[]>([]);
 	let newSubordinateToAdd = $state('');
+	let subordinateSearchQuery = $state('');
 
-	function syncHierarchyWithTitle(code: string) {
-		if (code && supervisorMappings.length > 0) {
-			const atasanRel = supervisorMappings.find(m => m.titleBawahan === code);
-			selectedAtasanTitle = atasanRel ? atasanRel.titleAtasan : '';
+	interface TitleCostSalesOption {
+		key: string;
+		titleCode: string;
+		titleName: string;
+		costSalesId: string;
+		costSalesName: string;
+		count: number;
+	}
 
-			const subRels = supervisorMappings.filter(m => m.titleAtasan === code);
-			selectedSubordinateTitles = Array.from(new Set(subRels.map(m => m.titleBawahan).filter(Boolean)));
-		} else {
-			selectedAtasanTitle = '';
-			selectedSubordinateTitles = [];
+	function makeHierarchyKey(tCode: string, ccId?: string | null): string {
+		const cleanTitle = (tCode || '').trim();
+		const cleanCc = (ccId || '').trim();
+		if (!cleanTitle) return '';
+		return cleanCc ? `${cleanTitle}::${cleanCc}` : cleanTitle;
+	}
+
+	function parseHierarchyKey(key: string): { titleCode: string; costSalesId: string | null } {
+		const raw = (key || '').trim();
+		if (!raw) return { titleCode: '', costSalesId: null };
+		const sepIdx = raw.indexOf('::');
+		if (sepIdx === -1) {
+			return { titleCode: raw, costSalesId: null };
 		}
+		const tCode = raw.slice(0, sepIdx).trim();
+		const cc = raw.slice(sepIdx + 2).trim();
+		return { titleCode: tCode, costSalesId: cc || null };
+	}
+
+	function resolveCostSalesName(ccId?: string | null): string {
+		const clean = (ccId || '').trim();
+		if (!clean) return '';
+		const found = costSales.find(c => c.code.toUpperCase() === clean.toUpperCase());
+		if (found) return found.name;
+		const person = activePersonnel.find(
+			p => (p.costSalesId || '').toUpperCase() === clean.toUpperCase() && p.costSalesName
+		);
+		return person?.costSalesName || '';
+	}
+
+	function formatHierarchyOptionLabel(opt: TitleCostSalesOption): string {
+		if (opt.costSalesId) {
+			const ccLabel = opt.costSalesName ? `${opt.costSalesName} [${opt.costSalesId}]` : `[${opt.costSalesId}]`;
+			return `${opt.titleName} — ${ccLabel} (${opt.count} org)`;
+		}
+		if (opt.count > 0) {
+			return `${opt.titleName} [${opt.titleCode}] (${opt.count} org)`;
+		}
+		return `${opt.titleName} (Belum ada personel / Cost Sales)`;
+	}
+
+	function syncHierarchyWithTitle(tCode: string, ccId: string) {
+		const cleanTitle = (tCode || '').trim();
+		const cleanCc = (ccId || '').trim();
+		newSubordinateToAdd = '';
+
+		if (!cleanTitle || supervisorMappings.length === 0) {
+			selectedAtasanKey = '';
+			selectedSubordinateKeys = [];
+			return;
+		}
+
+		// 1. Resolve Atasan Langsung (scoped active -> scoped any -> legacy unscoped active -> legacy unscoped any)
+		let atasanRel = undefined;
+		if (cleanCc) {
+			atasanRel =
+				supervisorMappings.find(
+					m => m.titleBawahan === cleanTitle && (m.ccBawahan || '').trim() === cleanCc && m.status === '1'
+				) ||
+				supervisorMappings.find(
+					m => m.titleBawahan === cleanTitle && (m.ccBawahan || '').trim() === cleanCc
+				);
+		}
+		if (!atasanRel) {
+			atasanRel =
+				supervisorMappings.find(
+					m => m.titleBawahan === cleanTitle && !(m.ccBawahan || '').trim() && m.status === '1'
+				) ||
+				supervisorMappings.find(
+					m => m.titleBawahan === cleanTitle && !(m.ccBawahan || '').trim()
+				);
+		}
+		selectedAtasanKey = atasanRel ? makeHierarchyKey(atasanRel.titleAtasan, atasanRel.ccAtasan) : '';
+
+		// 2. Resolve Bawahan Langsung (scoped active -> scoped any -> legacy unscoped active -> legacy unscoped any)
+		let subRels: typeof supervisorMappings = [];
+		if (cleanCc) {
+			const scopedActive = supervisorMappings.filter(
+				m => m.titleAtasan === cleanTitle && (m.ccAtasan || '').trim() === cleanCc && m.status === '1'
+			);
+			if (scopedActive.length > 0) {
+				subRels = scopedActive;
+			} else {
+				subRels = supervisorMappings.filter(
+					m => m.titleAtasan === cleanTitle && (m.ccAtasan || '').trim() === cleanCc
+				);
+			}
+		}
+		if (subRels.length === 0) {
+			const unscopedActive = supervisorMappings.filter(
+				m => m.titleAtasan === cleanTitle && !(m.ccAtasan || '').trim() && m.status === '1'
+			);
+			if (unscopedActive.length > 0) {
+				subRels = unscopedActive;
+			} else {
+				subRels = supervisorMappings.filter(
+					m => m.titleAtasan === cleanTitle && !(m.ccAtasan || '').trim()
+				);
+			}
+		}
+
+		selectedSubordinateKeys = Array.from(
+			new Set(subRels.map(m => makeHierarchyKey(m.titleBawahan, m.ccBawahan)).filter(Boolean))
+		);
 	}
 
 	function loadEmployeeData(emp: any) {
@@ -131,6 +254,13 @@
 		);
 		deptCode = matchedDept ? matchedDept.code : targetDeptCode;
 
+		// Temukan cost sales code
+		const targetCcCode = emp.cost_sales_id || emp.costSalesId || personRecord?.costSalesId || '';
+		const matchedCc = costSales.find(
+			c => targetCcCode && c.code.toUpperCase() === String(targetCcCode).trim().toUpperCase()
+		);
+		costSalesId = matchedCc ? matchedCc.code : String(targetCcCode || '').trim();
+
 		// Normalisasi status kepegawaian
 		const rawStatus = (
 			emp.status_karyawan || 
@@ -174,8 +304,9 @@
 		education = emp.pendidikan_terakhir || emp.education || 'S1';
 		major = emp.jurusan || emp.major || '';
 
-		// Inisialisasi Atasan Langsung dari supervisorMappings
-		syncHierarchyWithTitle(titleCode);
+		// Inisialisasi Atasan & Bawahan Langsung dari supervisorMappings berbasis (Jabatan, Cost Sales)
+		subordinateSearchQuery = '';
+		syncHierarchyWithTitle(titleCode, costSalesId);
 	}
 
 	// Sinkronisasi data saat employee berubah atau modal dibuka (di-guard agar tidak re-trigger saat user mengedit form)
@@ -202,42 +333,139 @@
 			: departments
 	);
 
+	// Master kombinasi (Jabatan + Cost Sales) dari personel aktif + jabatan aktif kosong
+	let titleCostSalesOptions = $derived.by(() => {
+		const map = new Map<string, TitleCostSalesOption>();
+		const titlesWithPersonnel = new Set<string>();
+
+		for (const p of activePersonnel) {
+			const tCode = (p.titleCode || '').trim();
+			if (!tCode) continue;
+			const ccId = (p.costSalesId || '').trim();
+			const key = makeHierarchyKey(tCode, ccId);
+			titlesWithPersonnel.add(tCode);
+
+			const existing = map.get(key);
+			if (existing) {
+				existing.count += 1;
+				if (!existing.costSalesName && p.costSalesName) {
+					existing.costSalesName = p.costSalesName;
+				}
+			} else {
+				const tObj = titles.find(t => t.code === tCode);
+				const ccObj = ccId ? costSales.find(c => c.code.toUpperCase() === ccId.toUpperCase()) : undefined;
+				map.set(key, {
+					key,
+					titleCode: tCode,
+					titleName: tObj ? tObj.name : tCode,
+					costSalesId: ccId,
+					costSalesName: p.costSalesName || ccObj?.name || '',
+					count: 1
+				});
+			}
+		}
+
+		for (const t of titles) {
+			const isActiveTitle = (t.active || 'Y').toUpperCase() === 'Y';
+			if (!isActiveTitle) continue;
+			if (titlesWithPersonnel.has(t.code)) continue;
+			if (!map.has(t.code)) {
+				map.set(t.code, {
+					key: t.code,
+					titleCode: t.code,
+					titleName: t.name,
+					costSalesId: '',
+					costSalesName: '',
+					count: 0
+				});
+			}
+		}
+
+		return Array.from(map.values()).sort((a, b) => {
+			const nameCmp = a.titleName.localeCompare(b.titleName, 'id', { sensitivity: 'base' });
+			if (nameCmp !== 0) return nameCmp;
+			return (a.costSalesName || a.costSalesId).localeCompare(b.costSalesName || b.costSalesId, 'id', {
+				sensitivity: 'base'
+			});
+		});
+	});
+
+	let currentEmployeeKey = $derived(makeHierarchyKey(titleCode, costSalesId));
+	let currentCostSalesName = $derived(resolveCostSalesName(costSalesId));
+
 	// Resolusi Data Atasan Terpilih
-	let atasanTitleObj = $derived(titles.find(t => t.code === selectedAtasanTitle));
-	let atasanPersonnel = $derived(
-		selectedAtasanTitle
-			? activePersonnel.filter(p => p.titleCode === selectedAtasanTitle)
-			: []
+	let parsedAtasan = $derived(parseHierarchyKey(selectedAtasanKey));
+	let atasanTitleObj = $derived(titles.find(t => t.code === parsedAtasan.titleCode));
+	let atasanCostSalesName = $derived(resolveCostSalesName(parsedAtasan.costSalesId));
+	let atasanPersonnel = $derived.by(() => {
+		if (!parsedAtasan.titleCode) return [];
+		if (parsedAtasan.costSalesId) {
+			return activePersonnel.filter(
+				p => p.titleCode === parsedAtasan.titleCode && (p.costSalesId || '') === parsedAtasan.costSalesId
+			);
+		}
+		return activePersonnel.filter(p => p.titleCode === parsedAtasan.titleCode);
+	});
+
+	let availableAtasanOptions = $derived(
+		titleCostSalesOptions.filter(opt => {
+			if (currentEmployeeKey && opt.key === currentEmployeeKey) return false;
+			if (!costSalesId && titleCode && opt.titleCode === titleCode) return false;
+			return true;
+		})
+	);
+
+	let hasSelectedAtasanInOptions = $derived(
+		!selectedAtasanKey || availableAtasanOptions.some(opt => opt.key === selectedAtasanKey)
 	);
 
 	// Resolusi Data Bawahan Terpilih
 	let subordinateListWithPersonnel = $derived(
-		selectedSubordinateTitles.map(code => {
-			const tObj = titles.find(t => t.code === code);
-			const persons = activePersonnel.filter(p => p.titleCode === code);
+		selectedSubordinateKeys.map(key => {
+			const parsed = parseHierarchyKey(key);
+			const tObj = titles.find(t => t.code === parsed.titleCode);
+			const ccName = resolveCostSalesName(parsed.costSalesId);
+			const persons = parsed.costSalesId
+				? activePersonnel.filter(
+						p => p.titleCode === parsed.titleCode && (p.costSalesId || '') === parsed.costSalesId
+					)
+				: activePersonnel.filter(p => p.titleCode === parsed.titleCode);
 			return {
-				code,
-				name: tObj ? tObj.name : code,
+				key,
+				code: parsed.titleCode,
+				name: tObj ? tObj.name : parsed.titleCode,
+				costSalesId: parsed.costSalesId,
+				costSalesName: ccName,
 				personnel: persons
 			};
 		})
 	);
 
-	// Available titles to add as subordinates (excluding current employee's title and already added, only active)
-	let availableTitlesForSubordinate = $derived(
-		titles.filter(t => (t.active === 'Y' || !t.active) && t.code !== titleCode && !selectedSubordinateTitles.includes(t.code))
-	);
+	// Available (title, costSales) pairs to add as subordinates
+	let availableSubordinatesToAdd = $derived.by(() => {
+		const q = subordinateSearchQuery.trim().toLowerCase();
+		return titleCostSalesOptions.filter(opt => {
+			if (currentEmployeeKey && opt.key === currentEmployeeKey) return false;
+			if (!costSalesId && titleCode && opt.titleCode === titleCode) return false;
+			if (selectedSubordinateKeys.includes(opt.key)) return false;
+			if (q) {
+				const haystack = `${opt.titleName} ${opt.titleCode} ${opt.costSalesName} ${opt.costSalesId}`.toLowerCase();
+				if (!haystack.includes(q)) return false;
+			}
+			return true;
+		});
+	});
 
 	function addSubordinateTitle() {
 		if (!newSubordinateToAdd) return;
-		if (!selectedSubordinateTitles.includes(newSubordinateToAdd)) {
-			selectedSubordinateTitles = [...selectedSubordinateTitles, newSubordinateToAdd];
+		if (!selectedSubordinateKeys.includes(newSubordinateToAdd)) {
+			selectedSubordinateKeys = [...selectedSubordinateKeys, newSubordinateToAdd];
 		}
 		newSubordinateToAdd = '';
 	}
 
-	function removeSubordinateTitle(codeToRemove: string) {
-		selectedSubordinateTitles = selectedSubordinateTitles.filter(c => c !== codeToRemove);
+	function removeSubordinateTitle(keyToRemove: string) {
+		selectedSubordinateKeys = selectedSubordinateKeys.filter(k => k !== keyToRemove);
 	}
 
 	function closeModal() {
@@ -321,7 +549,7 @@
 				>
 					<span class="material-symbols-outlined text-sm">account_tree</span>
 					<span>Struktur & Hirarki Organisasi</span>
-					{#if selectedAtasanTitle || selectedSubordinateTitles.length > 0}
+					{#if selectedAtasanKey || selectedSubordinateKeys.length > 0}
 						<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
 					{/if}
 				</button>
@@ -395,8 +623,9 @@
 				class="p-6 overflow-y-auto flex-1 space-y-6"
 			>
 				<input type="hidden" name="id" value={rawId} />
-				<input type="hidden" name="title_atasan" value={selectedAtasanTitle} />
-				<input type="hidden" name="subordinate_titles" value={JSON.stringify(selectedSubordinateTitles)} />
+				<input type="hidden" name="title_atasan" value={parsedAtasan.titleCode} />
+				<input type="hidden" name="cc_atasan" value={parsedAtasan.costSalesId || ''} />
+				<input type="hidden" name="subordinate_titles" value={JSON.stringify(selectedSubordinateKeys.map(parseHierarchyKey))} />
 
 				<!-- TAB 1: KEPEGAWAIAN -->
 				<div class="space-y-4 animate-in fade-in duration-150" class:hidden={activeTab !== 'kepegawaian'}>
@@ -432,14 +661,37 @@
 									id="emp-title"
 									name="title"
 									bind:value={titleCode}
-									onchange={() => syncHierarchyWithTitle(titleCode)}
+									onchange={() => syncHierarchyWithTitle(titleCode, costSalesId)}
 									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 								>
 									<option value="">-- Pilih Jabatan --</option>
 									{#each titles as t}
-										{#if t.active === 'Y' || t.code === titleCode}
+										{#if (t.active || 'Y').toUpperCase() === 'Y' || t.code === titleCode}
 											<option value={t.code}>
-												{t.name} ({t.code}){t.active === 'N' ? ' [Nonaktif]' : ''}
+												{t.name} ({t.code}){(t.active || 'Y').toUpperCase() === 'N' ? ' [Nonaktif]' : ''}
+											</option>
+										{/if}
+									{/each}
+								</select>
+							</div>
+
+							<div class="space-y-1.5">
+								<label for="emp-cost-sales" class="text-xs font-bold text-on-surface">Cost Sales / Unit Proyek</label>
+								<select
+									id="emp-cost-sales"
+									name="cost_sales_id"
+									bind:value={costSalesId}
+									onchange={() => syncHierarchyWithTitle(titleCode, costSalesId)}
+									class="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+								>
+									<option value="">-- Pilih Cost Sales --</option>
+									{#if costSalesId && !costSales.some(cs => cs.code === costSalesId)}
+										<option value={costSalesId}>{costSalesId}</option>
+									{/if}
+									{#each costSales as cs}
+										{#if (cs.active || 'Y').toUpperCase() === 'Y' || cs.code === costSalesId}
+											<option value={cs.code}>
+												{cs.name} ({cs.code}){(cs.active || 'Y').toUpperCase() === 'N' ? ' [Nonaktif]' : ''}
 											</option>
 										{/if}
 									{/each}
@@ -740,14 +992,17 @@
 									</label>
 									<select
 										id="select-atasan-title"
-										bind:value={selectedAtasanTitle}
+										bind:value={selectedAtasanKey}
 										class="w-full px-3.5 py-2.5 rounded-xl bg-surface-container border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 									>
 										<option value="">-- Belum Ada Atasan (Level Tertinggi) --</option>
-										{#each titles as t}
-											{#if (t.active === 'Y' || t.code === selectedAtasanTitle) && t.code !== titleCode}
-												<option value={t.code}>{t.name} ({t.code}){t.active === 'N' ? ' [Nonaktif]' : ''}</option>
-											{/if}
+										{#if selectedAtasanKey && !hasSelectedAtasanInOptions}
+											<option value={selectedAtasanKey}>
+												{atasanTitleObj?.name || parsedAtasan.titleCode} — {parsedAtasan.costSalesId ? `${atasanCostSalesName || parsedAtasan.costSalesId} [${parsedAtasan.costSalesId}]` : 'Semua Cost Sales (Legacy)'}
+											</option>
+										{/if}
+										{#each availableAtasanOptions as opt (opt.key)}
+											<option value={opt.key}>{formatHierarchyOptionLabel(opt)}</option>
 										{/each}
 									</select>
 									<p class="text-[10px] text-slate-400 leading-tight">
@@ -761,15 +1016,39 @@
 										<span class="material-symbols-outlined text-sm text-emerald-500">group_add</span>
 										<span>Tambah Jabatan Bawahan Langsung</span>
 									</label>
+									<!-- Quick Search Filter -->
+									<div class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-container-low focus-within:ring-2 focus-within:ring-primary/30 transition-all">
+										<span class="material-symbols-outlined text-sm text-on-surface-variant">search</span>
+										<input
+											type="text"
+											bind:value={subordinateSearchQuery}
+											placeholder="Cari jabatan / Cost Sales (mis. FORKLIFT, LOTTE, CC107)..."
+											class="w-full bg-transparent border-0 outline-none text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:ring-0"
+										/>
+										{#if subordinateSearchQuery}
+											<button
+												type="button"
+												onclick={() => subordinateSearchQuery = ''}
+												class="text-on-surface-variant hover:text-on-surface cursor-pointer"
+												title="Bersihkan pencarian"
+											>
+												<span class="material-symbols-outlined text-sm">close</span>
+											</button>
+										{/if}
+									</div>
 									<div class="flex gap-2">
 										<select
 											id="select-sub-to-add"
 											bind:value={newSubordinateToAdd}
-											class="flex-1 px-3.5 py-2.5 rounded-xl bg-surface-container border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
+											class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-surface-container border border-slate-300 dark:border-slate-700 text-xs font-bold text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40 cursor-pointer"
 										>
-											<option value="">-- Pilih Jabatan Bawahan --</option>
-											{#each availableTitlesForSubordinate as t}
-												<option value={t.code}>{t.name} ({t.code})</option>
+											<option value="">
+												{subordinateSearchQuery
+													? `-- Pilih Bawahan (${availableSubordinatesToAdd.length} cocok) --`
+													: '-- Pilih Jabatan & Cost Sales Bawahan --'}
+											</option>
+											{#each availableSubordinatesToAdd as opt (opt.key)}
+												<option value={opt.key}>{formatHierarchyOptionLabel(opt)}</option>
 											{/each}
 										</select>
 										<button
@@ -784,7 +1063,7 @@
 										</button>
 									</div>
 									<p class="text-[10px] text-slate-400 leading-tight">
-										Jabatan yang dipilih akan melapor langsung ke jabatan {name || 'karyawan ini'}.
+										Jabatan & Cost Sales yang dipilih akan melapor langsung ke {name || 'karyawan ini'}.
 									</p>
 								</div>
 							</div>
@@ -801,16 +1080,16 @@
 
 							<div class="flex flex-col items-center max-w-xl mx-auto pt-2">
 								<!-- LEVEL 1: ATASAN LANGSUNG -->
-								<div class="w-full sm:w-80 p-4 rounded-2xl border transition-all {selectedAtasanTitle ? 'bg-surface border-blue-500/40 shadow-xs' : 'bg-slate-100/60 dark:bg-slate-900/40 border-dashed border-slate-300 dark:border-slate-700 text-center'}">
+								<div class="w-full sm:w-80 p-4 rounded-2xl border transition-all {selectedAtasanKey ? 'bg-surface border-blue-500/40 shadow-xs' : 'bg-slate-100/60 dark:bg-slate-900/40 border-dashed border-slate-300 dark:border-slate-700 text-center'}">
 									<div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-200/60 dark:border-slate-800/60">
 										<span class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-600 border border-blue-500/20">
 											Level 1: Atasan Langsung
 										</span>
-										{#if selectedAtasanTitle}
+										{#if selectedAtasanKey}
 											<button 
 												type="button" 
-												onclick={() => selectedAtasanTitle = ''}
-												class="text-[10px] text-rose-500 hover:underline font-bold"
+												onclick={() => selectedAtasanKey = ''}
+												class="text-[10px] text-rose-500 hover:underline font-bold cursor-pointer"
 												title="Hapus Atasan"
 											>
 												Lepas
@@ -818,23 +1097,34 @@
 										{/if}
 									</div>
 
-									{#if selectedAtasanTitle}
+									{#if selectedAtasanKey}
 										<div class="flex items-start gap-3">
 											<div class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center font-bold text-sm shrink-0 border border-blue-500/20">
 												<span class="material-symbols-outlined text-lg">military_tech</span>
 											</div>
 											<div class="flex-1 min-w-0">
 												<h4 class="text-xs font-bold text-on-surface truncate">
-													{atasanTitleObj?.name || selectedAtasanTitle}
+													{atasanTitleObj?.name || parsedAtasan.titleCode}
 												</h4>
-												<p class="text-[10px] font-mono text-slate-400">{selectedAtasanTitle}</p>
+												<p class="text-[10px] font-mono text-slate-400">{parsedAtasan.titleCode}</p>
+												<div class="mt-1">
+													{#if parsedAtasan.costSalesId}
+														<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 max-w-full truncate">
+															{parsedAtasan.costSalesId}{atasanCostSalesName ? ` · ${atasanCostSalesName}` : ''}
+														</span>
+													{:else}
+														<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+															Semua Cost Sales (Legacy)
+														</span>
+													{/if}
+												</div>
 												
 												<!-- Pejabat Aktif -->
 												<div class="mt-2 pt-1.5 border-t border-slate-200/40 dark:border-slate-800/40">
 													<p class="text-[10px] font-bold text-slate-500">Pejabat Aktif:</p>
 													{#if atasanPersonnel.length > 0}
 														<div class="flex flex-col gap-1 mt-1">
-															{#each atasanPersonnel as person}
+															{#each atasanPersonnel as person (person.id)}
 																<div class="flex items-center gap-1.5 text-xs text-on-surface font-semibold truncate">
 																	<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
 																	<span class="truncate">{person.name}</span>
@@ -886,6 +1176,17 @@
 											<p class="text-[10px] font-mono text-slate-400 mt-0.5">
 												NIK: {payrollId || 'EMP'}
 											</p>
+											<div class="mt-1.5">
+												{#if costSalesId}
+													<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 max-w-full truncate">
+														{costSalesId}{currentCostSalesName ? ` · ${currentCostSalesName}` : ''}
+													</span>
+												{:else}
+													<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+														Semua Cost Sales (Legacy)
+													</span>
+												{/if}
+											</div>
 										</div>
 									</div>
 								</div>
@@ -903,13 +1204,13 @@
 								<div class="w-full space-y-3">
 									<div class="flex items-center justify-between px-2">
 										<span class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
-											Level 3: Tim Bawahan Langsung ({subordinateListWithPersonnel.length} Jabatan)
+											Level 3: Tim Bawahan Langsung ({subordinateListWithPersonnel.length} Posisi)
 										</span>
 									</div>
 
 									{#if subordinateListWithPersonnel.length > 0}
 										<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-											{#each subordinateListWithPersonnel as sub}
+											{#each subordinateListWithPersonnel as sub (sub.key)}
 												<div class="p-3 rounded-2xl bg-surface border border-slate-200 dark:border-slate-800 shadow-2xs relative group">
 													<div class="flex items-start justify-between gap-2">
 														<div class="flex items-start gap-2.5 min-w-0">
@@ -919,11 +1220,22 @@
 															<div class="min-w-0">
 																<h5 class="text-xs font-bold text-on-surface truncate">{sub.name}</h5>
 																<p class="text-[10px] font-mono text-slate-400">{sub.code}</p>
+																<div class="mt-1">
+																	{#if sub.costSalesId}
+																		<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 max-w-full truncate">
+																			{sub.costSalesId}{sub.costSalesName ? ` · ${sub.costSalesName}` : ''}
+																		</span>
+																	{:else}
+																		<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+																			Semua Cost Sales (Legacy)
+																		</span>
+																	{/if}
+																</div>
 															</div>
 														</div>
 														<button
 															type="button"
-															onclick={() => removeSubordinateTitle(sub.code)}
+															onclick={() => removeSubordinateTitle(sub.key)}
 															class="w-6 h-6 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 flex items-center justify-center transition-colors cursor-pointer shrink-0"
 															title="Hapus Jabatan Bawahan Ini"
 														>
@@ -938,7 +1250,7 @@
 																<span class="font-bold">{sub.personnel.length} Personel Aktif:</span>
 															</div>
 															<div class="flex flex-wrap gap-1">
-																{#each sub.personnel as p}
+																{#each sub.personnel as p (p.id)}
 																	<span class="px-1.5 py-0.5 rounded bg-surface-container text-on-surface text-[10px] font-medium truncate max-w-[150px]">
 																		{p.name}
 																	</span>

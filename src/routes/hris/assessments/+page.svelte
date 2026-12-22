@@ -73,22 +73,53 @@
 		return activeAssessors.find((a: any) => a.payrollId === selectedAssessorPayrollId) || activeAssessors[0] || null;
 	});
 
-	// Semua Jabatan Bawahan Langsung untuk Asesor Terpilih
-	const directSubordinateTitles = $derived.by(() => {
+	// Semua Relasi Bawahan Langsung yang Berlaku untuk Asesor Terpilih (Cost Sales aware + legacy fallback)
+	const directSubordinateRelations = $derived.by(() => {
 		if (!currentAssessor) return [];
-		return directHierarchy
-			.filter((h: any) => h.titleAtasan === currentAssessor.titleCode)
-			.map((h: any) => ({
-				code: h.titleBawahan,
-				title: h.namaJabatanBawahan
-			}));
+		const assessorCc = (currentAssessor.costSalesId || '').trim();
+		const allForTitle = directHierarchy.filter((h: any) => h.titleAtasan === currentAssessor.titleCode);
+		const scoped = assessorCc
+			? allForTitle.filter((h: any) => (h.ccAtasan || '').trim() === assessorCc)
+			: [];
+
+		if (scoped.length > 0) {
+			const activeScoped = scoped.filter((h: any) => h.status === '1');
+			return activeScoped.length > 0 ? activeScoped : scoped;
+		}
+
+		const unscoped = allForTitle.filter((h: any) => !(h.ccAtasan || '').trim());
+		const activeUnscoped = unscoped.filter((h: any) => h.status === '1');
+		return activeUnscoped.length > 0 ? activeUnscoped : unscoped;
 	});
 
-	// Semua Anggota Tim Bawahan Langsung (Cross-Position)
+	// Semua Jabatan Bawahan Langsung untuk Asesor Terpilih
+	const directSubordinateTitles = $derived.by(() => {
+		const seen = new Set<string>();
+		const list: Array<{ code: string; title: string; ccBawahan: string | null }> = [];
+		for (const h of directSubordinateRelations) {
+			const key = `${h.titleBawahan}::${h.ccBawahan || ''}`;
+			if (!seen.has(key)) {
+				seen.add(key);
+				list.push({
+					code: h.titleBawahan,
+					title: h.namaJabatanBawahan,
+					ccBawahan: h.ccBawahan || null
+				});
+			}
+		}
+		return list;
+	});
+
+	// Semua Anggota Tim Bawahan Langsung (Cross-Position, Cost Sales aware)
 	const allDirectSubordinates = $derived.by(() => {
-		if (!currentAssessor) return [];
-		const allowedCodes = new Set(directSubordinateTitles.map((t: any) => t.code));
-		return activeEmployees.filter((e: any) => allowedCodes.has(e.titleCode));
+		if (!currentAssessor || directSubordinateRelations.length === 0) return [];
+		return activeEmployees.filter((e: any) => {
+			const empCc = (e.costSalesId || '').trim();
+			return directSubordinateRelations.some((row: any) => {
+				const rowCc = (row.ccBawahan || '').trim();
+				return e.titleCode === row.titleBawahan && (!rowCc || empCc === rowCc);
+			});
+		});
 	});
 
 	// State Periode Penilaian
@@ -1002,14 +1033,16 @@
 						>
 							{#each activeAssessors as a}
 								<option value={a.payrollId}>
-									{a.name} — {a.positionTitle} ({a.department})
+									{a.name} — {a.positionTitle} ({a.department}{a.costSalesName ? ` • ${a.costSalesName}` : ''})
 								</option>
 							{/each}
 						</select>
 					{:else}
 						<!-- Read-only untuk Atasan/Supervisor biasa (Terkunci ke sesi login) -->
 						<p class="text-xs font-black text-on-surface truncate leading-tight mt-0.5">{currentAssessor.name}</p>
-						<p class="text-[10px] text-slate-500 font-medium truncate">{currentAssessor.positionTitle} • {currentAssessor.department}</p>
+						<p class="text-[10px] text-slate-500 font-medium truncate">
+							{currentAssessor.positionTitle} • {currentAssessor.department}{#if currentAssessor.costSalesName} • {currentAssessor.costSalesName}{/if}
+						</p>
 					{/if}
 				</div>
 			</div>

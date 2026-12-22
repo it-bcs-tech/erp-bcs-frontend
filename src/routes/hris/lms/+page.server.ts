@@ -1189,15 +1189,25 @@ export const actions = {
 			const completedDate = session.end_date || session.session_date || new Date().toISOString().split('T')[0];
 
 			for (const att of targetAttendees) {
-				// Cari atasan langsung via master.m_atasan
+				// Cari atasan langsung via master.m_atasan (prioritas kecocokan cost_sales)
 				let supervisorName = 'Supervisor Operasional';
 				try {
 					const supRows = await sql`
 						SELECT ka.nama_karyawan as supervisor_name
 						FROM master.m_karyawan kb
 						JOIN master.m_atasan h ON h.title_bawahan = kb.title
-						JOIN master.m_karyawan ka ON ka.title = h.title_atasan AND ka.aktif = 'Y'
+							AND (h.cc IS NULL OR TRIM(h.cc) = '' OR TRIM(h.cc) = TRIM(COALESCE(kb.cost_sales_id, '')))
+						JOIN master.m_karyawan ka ON ka.title = h.title_atasan
+							AND ka.aktif = 'Y'
+							AND (h.cc_atasan IS NULL OR TRIM(h.cc_atasan) = '' OR TRIM(h.cc_atasan) = TRIM(COALESCE(ka.cost_sales_id, '')))
 						WHERE kb.payroll_id = ${att.payroll_id}
+							AND (h.status IN ('0', '1', 'Y') OR h.status IS NULL)
+						ORDER BY
+							CASE WHEN TRIM(COALESCE(h.cc, '')) != '' AND TRIM(h.cc) = TRIM(COALESCE(kb.cost_sales_id, '')) THEN 0 ELSE 1 END,
+							CASE WHEN TRIM(COALESCE(h.cc_atasan, '')) != '' AND TRIM(h.cc_atasan) = TRIM(COALESCE(ka.cost_sales_id, '')) THEN 0 ELSE 1 END,
+							CASE WHEN h.status = '1' THEN 0 ELSE 1 END,
+							CASE WHEN ka.cost_sales_id = kb.cost_sales_id THEN 0 ELSE 1 END,
+							CASE WHEN ka.dept_id = kb.dept_id THEN 0 ELSE 1 END
 						LIMIT 1;
 					`;
 					if (supRows[0]?.supervisor_name) {
@@ -1459,15 +1469,25 @@ export const actions = {
 				WHERE course_id = ${courseId} AND UPPER(payroll_id) = ${payrollId.toUpperCase()};
 			`;
 
-			// Cari direct supervisor dari karyawan via master.m_atasan
+			// Cari direct supervisor dari karyawan via master.m_atasan (prioritas kecocokan cost_sales)
 			let supervisorName = 'Supervisor Operasional';
 			try {
 				const supRows = await sql`
 					SELECT ka.nama_karyawan as supervisor_name
 					FROM master.m_karyawan kb
 					JOIN master.m_atasan h ON h.title_bawahan = kb.title
-					JOIN master.m_karyawan ka ON ka.title = h.title_atasan AND ka.aktif = 'Y'
+						AND (h.cc IS NULL OR TRIM(h.cc) = '' OR TRIM(h.cc) = TRIM(COALESCE(kb.cost_sales_id, '')))
+					JOIN master.m_karyawan ka ON ka.title = h.title_atasan
+						AND ka.aktif = 'Y'
+						AND (h.cc_atasan IS NULL OR TRIM(h.cc_atasan) = '' OR TRIM(h.cc_atasan) = TRIM(COALESCE(ka.cost_sales_id, '')))
 					WHERE kb.payroll_id = ${payrollId}
+						AND (h.status IN ('0', '1', 'Y') OR h.status IS NULL)
+					ORDER BY
+						CASE WHEN TRIM(COALESCE(h.cc, '')) != '' AND TRIM(h.cc) = TRIM(COALESCE(kb.cost_sales_id, '')) THEN 0 ELSE 1 END,
+						CASE WHEN TRIM(COALESCE(h.cc_atasan, '')) != '' AND TRIM(h.cc_atasan) = TRIM(COALESCE(ka.cost_sales_id, '')) THEN 0 ELSE 1 END,
+						CASE WHEN h.status = '1' THEN 0 ELSE 1 END,
+						CASE WHEN ka.cost_sales_id = kb.cost_sales_id THEN 0 ELSE 1 END,
+						CASE WHEN ka.dept_id = kb.dept_id THEN 0 ELSE 1 END
 					LIMIT 1;
 				`;
 				if (supRows[0]?.supervisor_name) {

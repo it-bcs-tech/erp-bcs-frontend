@@ -28,10 +28,11 @@ export async function getFilteredEmployeesForSettings(
 	try {
 		let userDept: string | null = null;
 		let userTitle: string | null = null;
+		let userCostSales: string | null = null;
 
 		if (user) {
 			const userEmpRows = await sql`
-				SELECT mk.payroll_id, mk.title, mk.dept_id, mk.div_id
+				SELECT mk.payroll_id, mk.title, mk.dept_id, mk.div_id, mk.cost_sales_id
 				FROM master.erp_users eu
 				LEFT JOIN master.m_karyawan mk ON mk.id = eu.karyawan_id
 				WHERE eu.id = ${user.id || 0}
@@ -42,6 +43,7 @@ export async function getFilteredEmployeesForSettings(
 			if (userEmpRows.length > 0) {
 				userDept = userEmpRows[0].dept_id || null;
 				userTitle = userEmpRows[0].title || null;
+				userCostSales = userEmpRows[0].cost_sales_id || null;
 			}
 		}
 
@@ -58,10 +60,50 @@ export async function getFilteredEmployeesForSettings(
 			  AND (k.level != 'Lvl_005' OR k.level IS NULL)
 			  AND (
 				(${userDept}::text IS NOT NULL AND k.dept_id = ${userDept})
-				OR (${userTitle}::text IS NOT NULL AND k.title IN (
-					SELECT title_atasan FROM master.m_atasan WHERE title_bawahan = ${userTitle}
-					UNION
-					SELECT title_bawahan FROM master.m_atasan WHERE title_atasan = ${userTitle}
+				OR (${userTitle}::text IS NOT NULL AND EXISTS (
+					SELECT 1 FROM master.m_atasan a
+					WHERE (a.status IN ('0', '1', 'Y') OR a.status IS NULL)
+					  AND (
+						-- k adalah atasan langsung dari user (cost_sales-aware + legacy NULL fallback)
+						(
+							a.title_bawahan = ${userTitle}
+							AND a.title_atasan = k.title
+							AND (a.cc_atasan IS NULL OR TRIM(a.cc_atasan) = '' OR TRIM(a.cc_atasan) = TRIM(COALESCE(k.cost_sales_id, '')))
+							AND (
+								${userCostSales}::text IS NULL
+								OR TRIM(COALESCE(a.cc, '')) = TRIM(${userCostSales}::text)
+								OR (
+									(a.cc IS NULL OR TRIM(a.cc) = '')
+									AND NOT EXISTS (
+										SELECT 1 FROM master.m_atasan a2
+										WHERE a2.title_bawahan = ${userTitle}
+										  AND TRIM(COALESCE(a2.cc, '')) = TRIM(${userCostSales}::text)
+										  AND (a2.status IN ('0', '1', 'Y') OR a2.status IS NULL)
+									)
+								)
+							)
+						)
+						OR
+						-- k adalah bawahan langsung dari user (cost_sales-aware + legacy NULL fallback)
+						(
+							a.title_atasan = ${userTitle}
+							AND a.title_bawahan = k.title
+							AND (a.cc IS NULL OR TRIM(a.cc) = '' OR TRIM(a.cc) = TRIM(COALESCE(k.cost_sales_id, '')))
+							AND (
+								${userCostSales}::text IS NULL
+								OR TRIM(COALESCE(a.cc_atasan, '')) = TRIM(${userCostSales}::text)
+								OR (
+									(a.cc_atasan IS NULL OR TRIM(a.cc_atasan) = '')
+									AND NOT EXISTS (
+										SELECT 1 FROM master.m_atasan a2
+										WHERE a2.title_atasan = ${userTitle}
+										  AND TRIM(COALESCE(a2.cc_atasan, '')) = TRIM(${userCostSales}::text)
+										  AND (a2.status IN ('0', '1', 'Y') OR a2.status IS NULL)
+									)
+								)
+							)
+						)
+					  )
 				))
 				OR (${moduleName} = 'pms' AND (
 					k.dept_id = 'D_19' 

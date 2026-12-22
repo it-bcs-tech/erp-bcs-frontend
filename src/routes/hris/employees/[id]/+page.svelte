@@ -8,6 +8,7 @@
 	let titles = $derived(data.titles || []);
 	let divisions = $derived(data.divisions || []);
 	let departments = $derived(data.departments || []);
+	let costSales = $derived(data.costSales || []);
 	let supervisorMappings = $derived(data.supervisorMappings || []);
 	let activePersonnel = $derived(data.activePersonnel || []);
 	let locations = $derived(data.locations || []);
@@ -996,6 +997,7 @@
 	{titles}
 	{divisions}
 	{departments}
+	{costSales}
 	{supervisorMappings}
 	{activePersonnel}
 	{locations}

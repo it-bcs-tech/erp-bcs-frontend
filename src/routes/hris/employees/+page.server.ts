@@ -8,7 +8,8 @@ import {
 	updateEmployeeRecord, 
 	createEmployeeRecord,
 	type UpdateEmployeeData,
-	type CreateEmployeeData 
+	type CreateEmployeeData,
+	type SubordinateTarget
 } from '$lib/server/hris/employeeService';
 
 export const load: PageServerLoad = async ({ cookies, url }) => {
@@ -69,18 +70,20 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 					try {
 						const dbRows = await sql`
 							SELECT 
-								k.id, k.payroll_id, k.nama_karyawan, k.title, k.div_id, k.dept_id, k.status, k.lokasi, k.aktif,
+								k.id, k.payroll_id, k.nama_karyawan, k.title, k.div_id, k.dept_id, k.cost_sales_id, k.status, k.lokasi, k.aktif,
 								k.tgl_masuk, k.no_ktp, k.no_npwp, k.tempat_lahir, k.tgl_lahir, k.jenis_kelamin,
 								k.agama, k.marital_status, k.alamat_ktp, k.kota_ktp, k.pendidikan_terakhir, k.jurusan,
 								t.title as job_title,
 								d.dept_name,
 								md.div_name,
+								COALESCE(cs.cost_sales, '') as cost_sales_name,
 								loc.loc_name as nama_lokasi,
 								loc.city as kota_lokasi
 							FROM master.m_karyawan k
 							LEFT JOIN master.m_title t ON t.title_code = k.title
 							LEFT JOIN master.m_dept d ON d.dept_code = k.dept_id
 							LEFT JOIN master.m_division md ON md.div_code = k.div_id
+							LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 							LEFT JOIN master.m_lokasi loc ON loc.loc_code = k.lokasi
 							WHERE (
 								${empNumIds.length > 0 ? sql`k.id IN ${sql(empNumIds)}` : sql`1=0`}
@@ -119,6 +122,9 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 								e.dept_id = db.dept_id;
 								e.dept_name = db.dept_name;
 								e.department = db.dept_name || e.department || 'General';
+								e.cost_sales_id = db.cost_sales_id || null;
+								e.costSalesId = db.cost_sales_id || '';
+								e.costSalesName = db.cost_sales_name || '';
 								e.status = db.aktif === 'Y' ? 'Active' : 'Inactive';
 								e.status_karyawan = db.status || 'PERMANENT';
 								e.aktif = db.aktif || 'Y';
@@ -161,6 +167,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 					titles: lookups.titles,
 					divisions: lookups.divisions,
 					departments: lookups.departments,
+					costSales: lookups.costSales,
 					supervisorMappings: lookups.supervisorMappings,
 					activePersonnel: lookups.activePersonnel,
 					locations: lookups.locations,
@@ -207,6 +214,8 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 				k.title as title_code,
 				k.div_id,
 				k.dept_id,
+				k.cost_sales_id,
+				COALESCE(cs.cost_sales, '') as cost_sales_name,
 				k.status as status_karyawan,
 				k.status,
 				k.lokasi,
@@ -229,6 +238,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			LEFT JOIN master.m_title t ON t.title_code = k.title
 			LEFT JOIN master.m_dept d ON d.dept_code = k.dept_id
 			LEFT JOIN master.m_division md ON md.div_code = k.div_id
+			LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 			LEFT JOIN master.m_lokasi loc ON loc.loc_code = k.lokasi
 			WHERE k.aktif = 'Y'
 				AND (${searchQuery} = '' OR k.nama_karyawan ILIKE ${'%' + searchQuery + '%'} OR k.payroll_id ILIKE ${'%' + searchQuery + '%'} OR t.title ILIKE ${'%' + searchQuery + '%'})
@@ -252,6 +262,9 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			dept_id: r.dept_id,
 			directorate: r.directorate,
 			div_id: r.div_id,
+			cost_sales_id: r.cost_sales_id || null,
+			costSalesId: r.cost_sales_id || '',
+			costSalesName: r.cost_sales_name || '',
 			email: r.email,
 			phone: r.phone,
 			telp1: r.phone,
@@ -293,6 +306,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			titles: lookups.titles,
 			divisions: lookups.divisions,
 			departments: lookups.departments,
+			costSales: lookups.costSales,
 			supervisorMappings: lookups.supervisorMappings,
 			activePersonnel: lookups.activePersonnel,
 			locations: lookups.locations,
@@ -313,6 +327,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			titles: lookups.titles,
 			divisions: lookups.divisions,
 			departments: lookups.departments,
+			costSales: lookups.costSales,
 			supervisorMappings: lookups.supervisorMappings,
 			activePersonnel: lookups.activePersonnel,
 			locations: lookups.locations,
@@ -377,10 +392,13 @@ export const actions: Actions = {
 
 		try {
 			const subRaw = formData.get('subordinate_titles')?.toString();
-			let subordinate_titles: string[] | null = null;
+			let subordinate_titles: Array<string | SubordinateTarget> | null = null;
 			if (subRaw) {
 				try {
-					subordinate_titles = JSON.parse(subRaw);
+					const parsed = JSON.parse(subRaw);
+					if (Array.isArray(parsed)) {
+						subordinate_titles = parsed;
+					}
 				} catch {
 					subordinate_titles = subRaw.split(',').map((s) => s.trim()).filter(Boolean);
 				}
@@ -394,6 +412,7 @@ export const actions: Actions = {
 				title: formData.get('title')?.toString() || null,
 				div_id: formData.get('div_id')?.toString() || null,
 				dept_id: formData.get('dept_id')?.toString() || null,
+				cost_sales_id: formData.get('cost_sales_id')?.toString() || null,
 				lokasi: formData.get('lokasi')?.toString() || null,
 				status: formData.get('status')?.toString() || formData.get('status_karyawan')?.toString() || 'PERMANENT',
 				aktif: formData.get('aktif')?.toString() || 'Y',
@@ -410,6 +429,7 @@ export const actions: Actions = {
 				pendidikan_terakhir: formData.get('pendidikan_terakhir')?.toString() || null,
 				jurusan: formData.get('jurusan')?.toString() || null,
 				title_atasan: formData.get('title_atasan')?.toString() || null,
+				cc_atasan: formData.get('cc_atasan')?.toString() || null,
 				subordinate_titles
 			};
 
@@ -430,10 +450,13 @@ export const actions: Actions = {
 
 		try {
 			const subRaw = formData.get('subordinate_titles')?.toString();
-			let subordinate_titles: string[] | null = null;
+			let subordinate_titles: Array<string | SubordinateTarget> | null = null;
 			if (subRaw) {
 				try {
-					subordinate_titles = JSON.parse(subRaw);
+					const parsed = JSON.parse(subRaw);
+					if (Array.isArray(parsed)) {
+						subordinate_titles = parsed;
+					}
 				} catch {
 					subordinate_titles = subRaw.split(',').map((s) => s.trim()).filter(Boolean);
 				}
@@ -447,6 +470,7 @@ export const actions: Actions = {
 				title: formData.get('title')?.toString() || null,
 				div_id: formData.get('div_id')?.toString() || null,
 				dept_id: formData.get('dept_id')?.toString() || null,
+				cost_sales_id: formData.get('cost_sales_id')?.toString() || null,
 				lokasi: formData.get('lokasi')?.toString() || null,
 				status: formData.get('status')?.toString() || formData.get('status_karyawan')?.toString() || 'PERMANENT',
 				aktif: formData.get('aktif')?.toString() || 'Y',
@@ -463,6 +487,7 @@ export const actions: Actions = {
 				pendidikan_terakhir: formData.get('pendidikan_terakhir')?.toString() || null,
 				jurusan: formData.get('jurusan')?.toString() || null,
 				title_atasan: formData.get('title_atasan')?.toString() || null,
+				cc_atasan: formData.get('cc_atasan')?.toString() || null,
 				subordinate_titles
 			};
 

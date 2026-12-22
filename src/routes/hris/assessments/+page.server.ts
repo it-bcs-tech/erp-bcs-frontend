@@ -4,62 +4,126 @@ import { logError } from '$lib/utils/logger';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	try {
-		// 1. Ambil Semua Pemetaan Atasan-Bawahan dari master.m_atasan
-		const rawHierarchy = await sql`
+		// 1. Ambil Semua Pemetaan Atasan-Bawahan dari master.m_atasan (termasuk cc_atasan, cc, status)
+		const rawHierarchyRows = await sql`
 			SELECT DISTINCT 
-				a.title_atasan, 
+				a.title_atasan,
+				NULLIF(TRIM(COALESCE(a.cc_atasan, '')), '') as cc_atasan,
 				t_atasan.title as nama_jabatan_atasan,
-				a.title_bawahan, 
+				a.title_bawahan,
+				NULLIF(TRIM(COALESCE(a.cc, '')), '') as cc_bawahan,
 				t_bawahan.title as nama_jabatan_bawahan,
-				a.approver
+				COALESCE(TRIM(a.status), '0') as status
 			FROM master.m_atasan a
 			JOIN master.m_title t_atasan ON t_atasan.title_code = a.title_atasan
 			JOIN master.m_title t_bawahan ON t_bawahan.title_code = a.title_bawahan
 			WHERE a.status IN ('0', '1', 'Y') OR a.status IS NULL;
 		`;
 
-		// 2. Terapkan Aturan Atasan Langsung (Strict Direct Supervisor Elimination)
-		// Jika ada relasi (P, S), tapi ada perantara M di mana (P, M) dan (M, S) ada,
-		// maka (P, S) adalah relasi berjenjang (kakek-cucu) -> eleminasi dari direct!
-		const parentChildPairs = new Set<string>();
-		rawHierarchy.forEach((r: any) => {
-			parentChildPairs.add(`${r.title_atasan}->${r.title_bawahan}`);
-		});
+		// Deduplikasi berdasarkan (title_atasan, cc_atasan, title_bawahan, cc_bawahan) dengan prioritas status = '1'
+		const dedupedMap = new Map<string, any>();
+		for (const row of rawHierarchyRows) {
+			const key = `${row.title_atasan}::${row.cc_atasan || ''}->${row.title_bawahan}::${row.cc_bawahan || ''}`;
+			const existing = dedupedMap.get(key);
+			if (!existing || (row.status === '1' && existing.status !== '1')) {
+				dedupedMap.set(key, row);
+			}
+		}
+
+		// Kelompokkan per (title_atasan, cc_atasan) dan utamakan status = '1' jika ada pada scope tersebut
+		const byAtasanScope = new Map<string, any[]>();
+		for (const row of dedupedMap.values()) {
+			const scopeKey = `${row.title_atasan}::${row.cc_atasan || ''}`;
+			const list = byAtasanScope.get(scopeKey) || [];
+			list.push(row);
+			byAtasanScope.set(scopeKey, list);
+		}
+
+		const rawHierarchy: any[] = [];
+		const scopedAtasanKeys = new Set<string>();
+		for (const [scopeKey, rows] of byAtasanScope.entries()) {
+			const activeRows = rows.filter((r: any) => r.status === '1');
+			const chosen = activeRows.length > 0 ? activeRows : rows;
+			if (chosen[0]?.cc_atasan) {
+				scopedAtasanKeys.add(scopeKey);
+			}
+			rawHierarchy.push(...chosen);
+		}
+
+		// 2. Terapkan Aturan Atasan Langsung (Strict Direct Supervisor Elimination) pada pasangan (title, cc)
+		// Jika ada relasi (P -> S), tapi ada perantara M di mana (P -> M) dan (M -> S) ada dalam scope cost_sales yang cocok,
+		// maka (P -> S) adalah relasi berjenjang (kakek-cucu) -> eliminasi dari direct!
+		const edgesByAtasanScope = new Map<string, any[]>();
+		for (const r of rawHierarchy) {
+			const scopeKey = `${r.title_atasan}::${r.cc_atasan || ''}`;
+			const list = edgesByAtasanScope.get(scopeKey) || [];
+			list.push(r);
+			edgesByAtasanScope.set(scopeKey, list);
+		}
 
 		const directHierarchy = rawHierarchy.filter((r: any) => {
 			const P = r.title_atasan;
+			const pCc = r.cc_atasan || '';
 			const S = r.title_bawahan;
+			const sCc = r.cc_bawahan || '';
 
-			// Cek apakah ada M di mana (P, M) dan (M, S) ada
-			for (const other of rawHierarchy) {
-				const M = other.title_bawahan;
-				if (other.title_atasan === P && M !== S) {
-					if (parentChildPairs.has(`${M}->${S}`)) {
-						// P adalah kakek dari S melalui M -> bukan atasan langsung!
-						return false;
+			const pOutgoing = edgesByAtasanScope.get(`${P}::${pCc}`) || [];
+			for (const e1 of pOutgoing) {
+				const M = e1.title_bawahan;
+				const mCc = e1.cc_bawahan || '';
+				if (M === S && mCc === sCc) continue;
+
+				// Cari outgoing edges dari M: gunakan scope (M, mCc) jika ada, fallback ke unscoped (M, '')
+				const mScopeKey = `${M}::${mCc}`;
+				const mOutgoing =
+					mCc && scopedAtasanKeys.has(mScopeKey)
+						? edgesByAtasanScope.get(mScopeKey) || []
+						: edgesByAtasanScope.get(`${M}::`) || [];
+
+				const reachesS = mOutgoing.some((e2: any) => {
+					if (e2.title_bawahan !== S) return false;
+					const e2SCc = e2.cc_bawahan || '';
+					if (sCc) {
+						return e2SCc === sCc || (!e2SCc && (!mCc || mCc === sCc));
 					}
+					return !e2SCc;
+				});
+
+				if (reachesS) {
+					// P adalah kakek dari S melalui M -> bukan atasan langsung!
+					return false;
 				}
 			}
 			return true;
 		});
 
-		// 3. Ambil Karyawan Aktif yang Memiliki Jabatan Sebagai Atasan
+		// 3. Ambil Karyawan Aktif yang Memiliki Jabatan Sebagai Atasan (hanya yang cocok dengan scope cost_sales atau baris legacy unscoped)
 		const atasanTitles = Array.from(new Set(directHierarchy.map((h: any) => h.title_atasan)));
-		const activeAssessors = atasanTitles.length > 0
+		const activeAssessorsRaw = atasanTitles.length > 0
 			? await sql`
 				SELECT 
 					k.payroll_id, 
 					k.nama_karyawan, 
 					k.title as title_code, 
 					t.title as position_title,
+					k.cost_sales_id,
+					COALESCE(cs.cost_sales, '') as cost_sales_name,
 					COALESCE(d.dept_name, 'General') as department
 				FROM master.m_karyawan k
 				JOIN master.m_title t ON t.title_code = k.title
+				LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 				LEFT JOIN master.m_dept d ON d.dept_code = k.dept_id
 				WHERE k.aktif = 'Y' AND k.title IN ${sql(atasanTitles)}
 				ORDER BY k.nama_karyawan ASC;
 			`
 			: [];
+
+		const activeAssessors = activeAssessorsRaw.filter((a: any) => {
+			const empCc = (a.cost_sales_id || '').trim();
+			return directHierarchy.some(
+				(h: any) => h.title_atasan === a.title_code && (!h.cc_atasan || h.cc_atasan === empCc)
+			);
+		});
 
 		// 4. Ambil Semua Karyawan Aktif untuk Memetakan Anggota Tim Bawahan
 		const activeEmployees = await sql`
@@ -68,10 +132,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 				k.nama_karyawan, 
 				k.title as title_code, 
 				t.title as position_title,
+				k.cost_sales_id,
+				COALESCE(cs.cost_sales, '') as cost_sales_name,
 				COALESCE(md.div_name, d.dept_name, 'General') as division_name,
 				COALESCE(d.dept_name, 'General') as department
 			FROM master.m_karyawan k
 			JOIN master.m_title t ON t.title_code = k.title
+			LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 			LEFT JOIN master.m_division md ON md.div_code = k.div_id
 			LEFT JOIN master.m_dept d ON d.dept_code = k.dept_id
 			WHERE k.aktif = 'Y'
@@ -132,19 +199,26 @@ export const load: PageServerLoad = async ({ locals }) => {
 				name: a.nama_karyawan,
 				titleCode: a.title_code,
 				positionTitle: a.position_title,
+				costSalesId: a.cost_sales_id || '',
+				costSalesName: a.cost_sales_name || '',
 				department: a.department
 			})),
 			directHierarchy: directHierarchy.map((h: any) => ({
 				titleAtasan: h.title_atasan,
+				ccAtasan: h.cc_atasan || null,
 				namaJabatanAtasan: h.nama_jabatan_atasan,
 				titleBawahan: h.title_bawahan,
-				namaJabatanBawahan: h.nama_jabatan_bawahan
+				ccBawahan: h.cc_bawahan || null,
+				namaJabatanBawahan: h.nama_jabatan_bawahan,
+				status: h.status || null
 			})),
 			activeEmployees: activeEmployees.map((e: any) => ({
 				payrollId: e.payroll_id,
 				name: e.nama_karyawan,
 				titleCode: e.title_code,
 				positionTitle: e.position_title,
+				costSalesId: e.cost_sales_id || '',
+				costSalesName: e.cost_sales_name || '',
 				division: e.division_name || e.department || 'General',
 				department: e.department
 			})),
