@@ -199,13 +199,9 @@
 						<span class="inline-flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-bold text-xs bg-emerald-500/10 px-3.5 py-1.5 rounded-full border border-emerald-500/20">
 							<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> Active Employee
 						</span>
-					{:else if employee.status === 'On Leave'}
-						<span class="inline-flex items-center gap-2 text-amber-700 dark:text-amber-400 font-bold text-xs bg-amber-500/10 px-3.5 py-1.5 rounded-full border border-amber-500/20">
-							<span class="w-2 h-2 rounded-full bg-amber-500"></span> On Leave
-						</span>
 					{:else}
-						<span class="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300 font-bold text-xs bg-slate-500/10 px-3.5 py-1.5 rounded-full border border-slate-500/20">
-							<span class="w-2 h-2 rounded-full bg-slate-400"></span> Inactive / Resigned
+						<span class="inline-flex items-center gap-2 text-rose-700 dark:text-rose-400 font-bold text-xs bg-rose-500/10 px-3.5 py-1.5 rounded-full border border-rose-500/20">
+							<span class="w-2 h-2 rounded-full bg-rose-500"></span> {employee.status}
 						</span>
 					{/if}
 				</div>
