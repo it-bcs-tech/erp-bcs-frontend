@@ -21,25 +21,39 @@
 	let nextPayrollId = $derived(data.nextPayrollId || '');
 	let meta = $derived(data.meta);
 
-	// State yang sinkron dengan URL
+	// State yang sinkron dengan URL & server filters (tanpa cyclic $effect)
 	let searchQuery = $state($page.url.searchParams.get('search') || '');
-	let activeFilter = $state($page.url.searchParams.get('directorate') || $page.url.searchParams.get('department') || 'All');
-	
+	let activeFilter = $derived(data.activeDirectorate || 'All');
+	let statusFilter = $derived(data.activeStatus || 'Active');
+	let hasActiveFilters = $derived(
+		Boolean(searchQuery.trim()) || activeFilter !== 'All' || statusFilter !== 'Active'
+	);
+
 	let searchTimer: ReturnType<typeof setTimeout>;
 
-	function updateQueryParams() {
+	function updateQueryParams(overrides?: { search?: string; directorate?: string; status?: string }) {
+		const nextSearch = (overrides?.search ?? searchQuery).trim();
+		const nextDirectorate = overrides?.directorate ?? activeFilter;
+		const nextStatus = overrides?.status ?? statusFilter;
+
 		const url = new URL(window.location.href);
-		if (searchQuery) {
-			url.searchParams.set('search', searchQuery);
+		if (nextSearch) {
+			url.searchParams.set('search', nextSearch);
 		} else {
 			url.searchParams.delete('search');
 		}
 		
-		if (activeFilter && activeFilter !== 'All') {
-			url.searchParams.set('directorate', activeFilter);
+		if (nextDirectorate && nextDirectorate !== 'All') {
+			url.searchParams.set('directorate', nextDirectorate);
 		} else {
 			url.searchParams.delete('directorate');
 			url.searchParams.delete('department');
+		}
+
+		if (nextStatus && nextStatus !== 'Active') {
+			url.searchParams.set('status', nextStatus);
+		} else {
+			url.searchParams.delete('status');
 		}
 		
 		// Reset to page 1 whenever search/filter changes
@@ -49,12 +63,21 @@
 
 	function handleSearchInput() {
 		clearTimeout(searchTimer);
-		searchTimer = setTimeout(updateQueryParams, 400);
+		searchTimer = setTimeout(() => updateQueryParams(), 400);
 	}
 
 	function handleFilterClick(filter: string) {
-		activeFilter = filter;
-		updateQueryParams();
+		updateQueryParams({ directorate: filter });
+	}
+
+	function handleStatusChange(nextStatus: string) {
+		updateQueryParams({ status: nextStatus });
+	}
+
+	function resetFilters() {
+		clearTimeout(searchTimer);
+		searchQuery = '';
+		updateQueryParams({ search: '', directorate: 'All', status: 'Active' });
 	}
 
 	// Modal State
@@ -109,9 +132,9 @@
 	</header>
 
 	<!-- Unified Filter & Search Bar -->
-	<div class="p-4 rounded-2xl bg-surface-container-low border border-slate-200/60 dark:border-slate-800/60 flex flex-col md:flex-row gap-4 items-center justify-between shadow-xs mb-6">
+	<div class="p-4 rounded-2xl bg-surface-container-low border border-slate-200/60 dark:border-slate-800/60 flex flex-col lg:flex-row gap-4 lg:items-center justify-between shadow-xs mb-6">
 		<!-- Tabs (Segmented Control berdasarkan Direktorat) -->
-		<div class="inline-flex p-1 rounded-2xl bg-surface-container border border-slate-200 dark:border-slate-800 overflow-x-auto max-w-full">
+		<div class="inline-flex p-1 rounded-2xl bg-surface-container border border-slate-200 dark:border-slate-800 overflow-x-auto max-w-full min-w-0">
 			<button 
 				class="px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer {activeFilter === 'All' ? 'bg-surface text-primary shadow-xs' : 'text-on-surface-variant hover:text-on-surface'}"
 				onclick={() => handleFilterClick('All')}
@@ -128,16 +151,37 @@
 			{/each}
 		</div>
 
-		<!-- Search Input -->
-		<div class="relative w-full md:w-80 flex-shrink-0">
-			<span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-lg">search</span>
-			<input 
-				type="text" 
-				bind:value={searchQuery}
-				oninput={handleSearchInput}
-				placeholder="Cari nama, jabatan, NIK..." 
-				class="w-full bg-surface border border-slate-200 dark:border-slate-700 text-on-surface rounded-xl py-2 pl-10 pr-4 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-primary/40"
-			/>
+		<!-- Status Filter & Search Input -->
+		<div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto flex-shrink-0">
+			<!-- Status Kepegawaian Select -->
+			<div class="relative w-full sm:w-48 flex-shrink-0">
+				<label for="employee-status-filter" class="sr-only">Status Kepegawaian</label>
+				<span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-base pointer-events-none">filter_list</span>
+				<select
+					id="employee-status-filter"
+					aria-label="Status Kepegawaian"
+					value={statusFilter}
+					onchange={(e) => handleStatusChange(e.currentTarget.value)}
+					class="w-full appearance-none bg-surface text-on-surface rounded-xl py-2 pl-9 pr-8 text-xs font-bold border-0 outline-none focus:ring-2 focus:ring-primary/30 transition-all cursor-pointer shadow-xs"
+				>
+					<option value="Active">Aktif</option>
+					<option value="Inactive">Non-Aktif / Resign</option>
+					<option value="All">Semua Status</option>
+				</select>
+				<span class="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant text-base pointer-events-none">expand_more</span>
+			</div>
+
+			<!-- Search Input -->
+			<div class="relative w-full sm:w-64 lg:w-72 flex-shrink-0">
+				<span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-variant text-lg pointer-events-none">search</span>
+				<input 
+					type="text" 
+					bind:value={searchQuery}
+					oninput={handleSearchInput}
+					placeholder="Cari nama, jabatan, NIK..." 
+					class="w-full bg-surface text-on-surface rounded-xl py-2 pl-10 pr-4 text-xs font-medium border-0 outline-none placeholder:text-on-surface-variant/60 focus:ring-2 focus:ring-primary/30 transition-all shadow-xs"
+				/>
+			</div>
 		</div>
 	</div>
 
@@ -157,10 +201,22 @@
 				<tbody class="divide-y divide-surface-container">
 					{#if employees.length === 0}
 						<tr>
-							<td colspan="5" class="py-12 text-center text-on-surface-variant">
+							<td colspan="5" class="py-12 px-6 text-center text-on-surface-variant">
 								<span class="material-symbols-outlined text-4xl block mb-2 opacity-40">person_search</span>
-								<p class="font-bold text-sm">Tidak ada data karyawan yang ditemukan</p>
-								<p class="text-xs text-slate-400 mt-1">Coba sesuaikan kata kunci pencarian atau filter direktorat.</p>
+								<p class="font-bold text-sm text-on-surface">Tidak ada data karyawan yang ditemukan</p>
+								<p class="text-xs text-on-surface-variant/80 mt-1">
+									Coba sesuaikan kata kunci pencarian, filter direktorat, atau status kepegawaian.
+								</p>
+								{#if hasActiveFilters}
+									<button
+										type="button"
+										onclick={resetFilters}
+										class="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-primary/10 text-primary hover:bg-primary/20 transition-colors cursor-pointer"
+									>
+										<span class="material-symbols-outlined text-base">restart_alt</span>
+										<span>Reset Filter</span>
+									</button>
+								{/if}
 							</td>
 						</tr>
 					{:else}
@@ -197,8 +253,8 @@
 												<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Active
 											</span>
 										{:else}
-											<span class="inline-flex items-center gap-2 text-amber-700 dark:text-amber-300 font-bold text-xs bg-amber-500/15 px-3 py-1 rounded-full">
-												<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> On Leave
+											<span class="inline-flex items-center gap-2 text-rose-700 dark:text-rose-300 font-bold text-xs bg-rose-500/15 px-3 py-1 rounded-full">
+												<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Inactive
 											</span>
 										{/if}
 										{#if emp.status_karyawan}

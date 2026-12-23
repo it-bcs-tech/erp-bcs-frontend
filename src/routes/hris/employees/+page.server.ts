@@ -12,6 +12,37 @@ import {
 	type SubordinateTarget
 } from '$lib/server/hris/employeeService';
 
+type EmployeeStatusFilter = 'Active' | 'Inactive' | 'All';
+
+function normalizeStatusFilter(raw: string | null): EmployeeStatusFilter {
+	const value = (raw || '').trim().toLowerCase();
+	if (value === 'inactive') return 'Inactive';
+	if (value === 'all') return 'All';
+	return 'Active';
+}
+
+function extractNumericId(e: any): number {
+	const candidates = [e?.rawId, e?.dbId, e?.id];
+	for (const raw of candidates) {
+		if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+			return raw;
+		}
+		if (typeof raw === 'string' && raw.trim() !== '') {
+			const digits = raw.replace(/[^0-9]/g, '');
+			const num = digits ? Number(digits) : 0;
+			if (Number.isFinite(num) && num > 0) return num;
+		}
+	}
+	return 0;
+}
+
+function resolveEmployeeStatus(e: { aktif?: unknown; status?: unknown }): 'Active' | 'Inactive' {
+	if (e.aktif !== undefined && e.aktif !== null && String(e.aktif).trim() !== '') {
+		return String(e.aktif).trim().toUpperCase() === 'Y' ? 'Active' : 'Inactive';
+	}
+	return String(e.status || '').trim().toLowerCase() === 'active' ? 'Active' : 'Inactive';
+}
+
 export const load: PageServerLoad = async ({ cookies, url }) => {
 	const authToken = cookies.get('auth_token');
 	
@@ -19,6 +50,12 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	const perPage = 10;
 	const searchQuery = (url.searchParams.get('search') || '').trim();
 	const directorateFilter = url.searchParams.get('directorate') || url.searchParams.get('department') || 'All';
+	const statusFilter = normalizeStatusFilter(url.searchParams.get('status'));
+	const filters = {
+		search: searchQuery,
+		directorate: directorateFilter,
+		status: statusFilter
+	};
 
 	// 1. Ambil master data lookups (jabatan, divisi, departemen)
 	const lookups = await getEmployeeMasterLookups();
@@ -36,6 +73,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 		const apiParams = new URLSearchParams();
 		apiParams.set('page', page.toString());
 		apiParams.set('per_page', perPage.toString());
+		apiParams.set('status', statusFilter);
 		if (searchQuery) apiParams.set('search', searchQuery);
 		if (directorateFilter && directorateFilter !== 'All') apiParams.set('directorate', directorateFilter);
 
@@ -45,28 +83,46 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			authToken
 		);
 
-		if (response && response.status === 'success' && response.data) {
-			const rawList = Array.isArray(response.data) ? response.data : (response.data?.employees || []);
-			if (rawList.length > 0) {
-				const total = response.meta?.total || rawList.length;
-				const paginatedEmployees = response.meta ? rawList : rawList.slice((page - 1) * perPage, page * perPage);
+		const rawList = Array.isArray(response?.data)
+			? response.data
+			: Array.isArray(response?.data?.employees)
+				? response.data.employees
+				: null;
 
+		if (response && response.status === 'success' && rawList !== null) {
+			const total = response.meta?.total ?? rawList.length;
+			const paginatedEmployees: any[] = response.meta
+				? rawList
+				: rawList.slice((page - 1) * perPage, page * perPage);
+
+			if (paginatedEmployees.length > 0) {
 				// Pengayaan data karyawan Laravel dari master.m_karyawan agar seluruh field form & detail lengkap
-				const empNumIds = paginatedEmployees
-					.map((e: any) => {
-						const raw = e.rawId || e.dbId || e.id;
-						const num = typeof raw === 'number' ? raw : Number(String(raw || '').replace(/[^0-9]/g, ''));
-						return num > 0 ? num : 0;
-					})
-					.filter((id: number) => id > 0);
-				const payrollIds = paginatedEmployees
-					.map((e: any) => e.payroll_id || e.payrollId || e.nik || '')
-					.filter((p: string) => Boolean(p && !p.startsWith('EMP-')));
-				const empNames = paginatedEmployees
-					.map((e: any) => (e.name || e.nama_karyawan || '').trim())
-					.filter(Boolean);
+				// Prioritas strict by numeric ID agar karyawan re-hire dengan nama sama tidak saling menimpa
+				const empNumIds: number[] = Array.from(
+					new Set<number>(
+						paginatedEmployees
+							.map((e: any) => extractNumericId(e))
+							.filter((id: number) => id > 0)
+					)
+				);
+				const fallbackPayrollIds: string[] = Array.from(
+					new Set<string>(
+						paginatedEmployees
+							.filter((e: any) => extractNumericId(e) <= 0)
+							.map((e: any) => String(e.payroll_id || e.payrollId || e.nik || '').trim())
+							.filter((p: string) => Boolean(p && !p.startsWith('EMP-')))
+					)
+				);
+				const fallbackEmpNames: string[] = Array.from(
+					new Set<string>(
+						paginatedEmployees
+							.filter((e: any) => extractNumericId(e) <= 0)
+							.map((e: any) => String(e.name || e.nama_karyawan || '').trim())
+							.filter(Boolean)
+					)
+				);
 
-				if (empNumIds.length > 0 || payrollIds.length > 0 || empNames.length > 0) {
+				if (empNumIds.length > 0 || fallbackPayrollIds.length > 0 || fallbackEmpNames.length > 0) {
 					try {
 						const dbRows = await sql`
 							SELECT 
@@ -87,22 +143,32 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 							LEFT JOIN master.m_lokasi loc ON loc.loc_code = k.lokasi
 							WHERE (
 								${empNumIds.length > 0 ? sql`k.id IN ${sql(empNumIds)}` : sql`1=0`}
-								OR ${payrollIds.length > 0 ? sql`k.payroll_id IN ${sql(payrollIds)}` : sql`1=0`}
-								OR ${empNames.length > 0 ? sql`k.nama_karyawan IN ${sql(empNames)}` : sql`1=0`}
+								OR ${fallbackPayrollIds.length > 0 ? sql`k.payroll_id IN ${sql(fallbackPayrollIds)}` : sql`1=0`}
+								OR ${fallbackEmpNames.length > 0 ? sql`k.nama_karyawan IN ${sql(fallbackEmpNames)}` : sql`1=0`}
 							)
 						`;
-						
-						paginatedEmployees.forEach((e: any) => {
-							const raw = e.rawId || e.dbId || e.id;
-							const numId = typeof raw === 'number' ? raw : Number(String(raw || '').replace(/[^0-9]/g, ''));
-							const pId = e.payroll_id || e.payrollId || '';
-							const nameStr = (e.name || e.nama_karyawan || '').trim().toLowerCase();
 
-							const db = dbRows.find(r => 
-								(numId > 0 && r.id === numId) ||
-								(pId && r.payroll_id === pId) ||
-								(nameStr && r.nama_karyawan?.trim().toLowerCase() === nameStr)
-							);
+						const dbById = new Map<number, any>();
+						for (const r of dbRows) {
+							const rId = Number(r.id);
+							if (rId > 0) dbById.set(rId, r);
+						}
+
+						paginatedEmployees.forEach((e: any) => {
+							const numId = extractNumericId(e);
+							const pId = String(e.payroll_id || e.payrollId || '').trim();
+							const nameStr = String(e.name || e.nama_karyawan || '').trim().toLowerCase();
+
+							let db: any;
+							if (numId > 0) {
+								db = dbById.get(numId);
+							} else {
+								db =
+									(pId ? dbRows.find((r) => String(r.payroll_id || '').trim() === pId) : undefined) ||
+									(nameStr
+										? dbRows.find((r) => String(r.nama_karyawan || '').trim().toLowerCase() === nameStr)
+										: undefined);
+							}
 
 							if (db) {
 								e.rawId = db.id;
@@ -126,8 +192,8 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 								e.costSalesId = db.cost_sales_id || '';
 								e.costSalesName = db.cost_sales_name || '';
 								e.status = db.aktif === 'Y' ? 'Active' : 'Inactive';
-								e.status_karyawan = db.status || 'PERMANENT';
-								e.aktif = db.aktif || 'Y';
+								e.status_karyawan = db.status || e.status_karyawan || 'PERMANENT';
+								e.aktif = db.aktif === 'Y' ? 'Y' : 'N';
 								e.lokasi = db.lokasi || 'LOC_027';
 								e.location = db.nama_lokasi ? `${db.nama_lokasi}${db.kota_lokasi ? ' (' + db.kota_lokasi + ')' : ''}` : (db.lokasi || 'Head Office Cilegon');
 								e.nama_lokasi = db.nama_lokasi || db.lokasi || 'HEAD OFFICE';
@@ -160,26 +226,34 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 					}
 				}
 
-				return {
-					employees: paginatedEmployees,
-					directorates: response.data?.directorates || directorates,
-					activeDirectorate: directorateFilter,
-					titles: lookups.titles,
-					divisions: lookups.divisions,
-					departments: lookups.departments,
-					costSales: lookups.costSales,
-					supervisorMappings: lookups.supervisorMappings,
-					activePersonnel: lookups.activePersonnel,
-					locations: lookups.locations,
-					nextPayrollId: lookups.nextPayrollId,
-					meta: response.meta || {
-						current_page: page,
-						total: total,
-						per_page: perPage
-					},
-					dataSource: 'laravel'
-				};
+				paginatedEmployees.forEach((e: any) => {
+					const normalizedStatus = resolveEmployeeStatus(e);
+					e.status = normalizedStatus;
+					e.aktif = normalizedStatus === 'Active' ? 'Y' : 'N';
+				});
 			}
+
+			return {
+				employees: paginatedEmployees,
+				directorates: response.data?.directorates || directorates,
+				activeDirectorate: directorateFilter,
+				activeStatus: statusFilter,
+				filters,
+				titles: lookups.titles,
+				divisions: lookups.divisions,
+				departments: lookups.departments,
+				costSales: lookups.costSales,
+				supervisorMappings: lookups.supervisorMappings,
+				activePersonnel: lookups.activePersonnel,
+				locations: lookups.locations,
+				nextPayrollId: lookups.nextPayrollId,
+				meta: response.meta || {
+					current_page: page,
+					total: total,
+					per_page: perPage
+				},
+				dataSource: 'laravel'
+			};
 		}
 	} catch (err: any) {
 		logError('HRIS_EMPLOYEES_API_ERROR', 'Laravel API unreachable/error, falling back to PostgreSQL', err?.message);
@@ -187,14 +261,27 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 
 	// 3. Fallback PostgreSQL Langsung (Direct Database 100% Riil & Cepat)
 	try {
+		const statusCondition =
+			statusFilter === 'Active'
+				? sql`k.aktif = 'Y'`
+				: statusFilter === 'Inactive'
+					? sql`k.aktif = 'N'`
+					: sql`TRUE`;
+
 		const countResult = await sql`
 			SELECT COUNT(*)::int as total
 			FROM master.m_karyawan k
 			LEFT JOIN master.m_title t ON t.title_code = k.title
 			LEFT JOIN master.m_dept d ON d.dept_code = k.dept_id
 			LEFT JOIN master.m_division md ON md.div_code = k.div_id
-			WHERE k.aktif = 'Y'
-				AND (${searchQuery} = '' OR k.nama_karyawan ILIKE ${'%' + searchQuery + '%'} OR k.payroll_id ILIKE ${'%' + searchQuery + '%'} OR t.title ILIKE ${'%' + searchQuery + '%'})
+			WHERE ${statusCondition}
+				AND (
+					${searchQuery} = ''
+					OR k.nama_karyawan ILIKE ${'%' + searchQuery + '%'}
+					OR k.payroll_id ILIKE ${'%' + searchQuery + '%'}
+					OR k.telp1 ILIKE ${'%' + searchQuery + '%'}
+					OR t.title ILIKE ${'%' + searchQuery + '%'}
+				)
 				AND (${directorateFilter} = 'All' OR k.div_id = ${directorateFilter} OR md.div_name ILIKE ${directorateFilter})
 		`;
 		const total = countResult[0]?.total || 0;
@@ -217,7 +304,6 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 				k.cost_sales_id,
 				COALESCE(cs.cost_sales, '') as cost_sales_name,
 				k.status as status_karyawan,
-				k.status,
 				k.lokasi,
 				loc.loc_name as nama_lokasi,
 				loc.city as kota_lokasi,
@@ -240,8 +326,14 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			LEFT JOIN master.m_division md ON md.div_code = k.div_id
 			LEFT JOIN master.m_cost_sales cs ON cs.cost_sales_code = k.cost_sales_id
 			LEFT JOIN master.m_lokasi loc ON loc.loc_code = k.lokasi
-			WHERE k.aktif = 'Y'
-				AND (${searchQuery} = '' OR k.nama_karyawan ILIKE ${'%' + searchQuery + '%'} OR k.payroll_id ILIKE ${'%' + searchQuery + '%'} OR t.title ILIKE ${'%' + searchQuery + '%'})
+			WHERE ${statusCondition}
+				AND (
+					${searchQuery} = ''
+					OR k.nama_karyawan ILIKE ${'%' + searchQuery + '%'}
+					OR k.payroll_id ILIKE ${'%' + searchQuery + '%'}
+					OR k.telp1 ILIKE ${'%' + searchQuery + '%'}
+					OR t.title ILIKE ${'%' + searchQuery + '%'}
+				)
 				AND (${directorateFilter} = 'All' OR k.div_id = ${directorateFilter} OR md.div_name ILIKE ${directorateFilter})
 			ORDER BY k.nama_karyawan ASC
 			LIMIT ${perPage} OFFSET ${(page - 1) * perPage}
@@ -268,8 +360,8 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			email: r.email,
 			phone: r.phone,
 			telp1: r.phone,
-			status: r.status,
-			aktif: r.aktif,
+			status: r.aktif === 'Y' ? 'Active' : 'Inactive',
+			aktif: r.aktif === 'Y' ? 'Y' : 'N',
 			status_karyawan: r.status_karyawan || 'TETAP',
 			lokasi: r.lokasi || 'LOC_027',
 			location: r.nama_lokasi ? `${r.nama_lokasi}${r.kota_lokasi ? ' (' + r.kota_lokasi + ')' : ''}` : (r.lokasi || 'Head Office Cilegon'),
@@ -303,6 +395,8 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			employees,
 			directorates,
 			activeDirectorate: directorateFilter,
+			activeStatus: statusFilter,
+			filters,
 			titles: lookups.titles,
 			divisions: lookups.divisions,
 			departments: lookups.departments,
@@ -324,6 +418,8 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 			employees: [],
 			directorates,
 			activeDirectorate: directorateFilter,
+			activeStatus: statusFilter,
+			filters,
 			titles: lookups.titles,
 			divisions: lookups.divisions,
 			departments: lookups.departments,
